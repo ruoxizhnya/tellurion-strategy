@@ -131,3 +131,11 @@ tellurion-strategy  ──(HTTP 读)──►  core 引擎
 | 腿 1 | DSL 资产化（零工具链）：`carrier=dsl` + `version_hash` + `strategy_ref` | ✅ `version_hash` / `strategy_ref` 解析已落地（2026-10-23） |
 | 腿 2 | WASM：工具链 + PoC → go/no-go | ✅ 编译执行器 + 真 TinyGo 0.34.0 镜像已接、产物可复现（QT-41b）；跨进程装配与状态回写已收口（QT-41c） |
 | X2 | 本仓完整落地（写 7 + 读 2 端点） | ✅ 13 个业务端点（5 条公开读 + 8 条受保护写：5 条资产写 + `/promote` + 2 条 `/internal/*`）+ 2 探针已实装；写侧 service token 闸已收紧（2026-11-12）；PG / 迁移 / 缓存 / 内置登记 / 跨进程编译闭环已落。`storage=url`、`carrier=external` hash 语义为**非目标**（2026-11-12 复核） |
+
+## 9. v2.0 目标增量（目标，非现状）
+
+> 本节只记**本仓在 v2.0 中会多做什么**，是目标而非现状；现行行为以上文与三份契约为准。v2.0 的唯一目标真相在 `tellurion-docs:docs/design/v2-0-target-architecture.md`，本仓不复制其正文；施工只认 `tellurion:docs/TASKS.md` 的工单，所需 ADR 未 `Accepted` 前不得当成已批准，未触发不建设。（2026-11-30 增补）
+
+- **本仓增量**：登记通过精验的定义与版本、被冻结的 V1；仅当 V2 触发时管理已审参数包及其版本。
+- **门禁关联**：P1d（冻结一个 V1）、P2b（challenger 参数包对照）。
+- **不变边界**：不做参数优化、不跑回测、不计算信号；资产 ≠ 运行时。
