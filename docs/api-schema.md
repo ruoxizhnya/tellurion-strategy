@@ -334,8 +334,8 @@ verified-by: 2026-11-12 写侧收紧落地——13 业务端点 = 5 条公开读
 ## 6. 接口对表（QT-41 / QT-41b 的开工前置，2026-10-22 落）
 
 > **这份表不是纸面作业**：每个端点/门都逐项问了**签名 · 错误语义 · 版本策略 · 今天有没有对应实物**四件事，回 core 源码取的。
-> 结论先说：**§1 那 9 个端点的签名基本能对上，但错误语义这一列几乎全是「目标」**——设计里 9 个哨兵错误在代码里一个都不存在，
-> 而 §2 已写的 4 个 wire code 既对不上设计里的哨兵、也覆盖不到 Verify/Compile/Mount 三道门（见偏差 #5/#6）。
+> ⚠️ **2026-11-30 复核订正**：原文（2026-10-22）称「设计里 9 个哨兵错误在代码里一个都不存在」——**该结论已作废**。实测至少 3 个已存在且在用于生产路径：`ErrStrategyNotFound`（`internal/asset/store.go:81`、`pgstore.go:101,131,149,253,514`）、`ErrNoActiveVersion`（`service.go:644,661,691,708`）、`ErrArtifactHashMismatch`（`internal/compilerjob` 用例断言），其余哨兵未逐一复核，引用前以代码为准。
+> ⚠️ 本节 §6.1/§6.2 的「今天的实物」列是 **2026-10-22/25 快照**，不是现状：W1 的「core `strategies` 表只有 8 列」指 core 侧；本仓已有自己的 DDL（`internal/asset/ddl.go`），W5/W6/W7 三行已于 2026-11-30 逐行订正。
 > 模板：`tellurion:docs/design/qt-decoupling/data-service-contract-and-ownership.md` §4.1（QT-40 已按此做完，逮出三条前提偏差——本表的写法与判据以它为准）。
 > ⚠️ 本仓 `docs/TASKS.md` 的开工前置那条原指向 `target-module-topology.md` 的「UnifiedDataPoint 节」，**那是幻影节名**（core 全文 grep 该词 0 命中），已改指本节上面的 §4.1。
 
@@ -395,7 +395,7 @@ QT-41b ③-⑤ 那句「Resolve/Fetch/Verify/Mount 分界」漏了 Compile 且�
 | 2 | QT-41b ③-⑤ 的五道门名单漏一项、顺序也错 | 工单写「Resolve/Fetch/Verify/Mount」四项；api.md §4 `:98-106` 与 core QT-26 ③-⑤ 都是五项且 Compile 在 Mount 前 | 按源文顺序对表（见 6.3）。工单那句不改写，以本表为准 |
 | 3 | 内容寻址「体系」其实只有**一半**在代码里 | `ArtifactHash(bytes)`（`provenance.go:39`）**在 pkg/cmd 生产路径零调用方**；`ParseStrategyRef` 有；策略侧 `version_hash` 无任何实现（只有因子侧同名概念） | QT-41 ③-② 不能假设「hash 体系已就绪、只管调用」。第一条要写的生产代码就是 canonical 化的 `version_hash`，并且必须选一个**域前缀**（因子侧那套不能复用） |
 | 4 | `abi_version` 的取值集合：设计四个、代码两个 | api.md `:20`（含 `go-plugin/1` / `dsl/2`）vs `abi.go:34-41` `:55` `:650` | `carrier` 与 `abi_version` 是两个正交维度，但 W1 的校验逻辑今天会**直接拒绝** DSL 与 plugin 载体。要么改 abi 表（走冻结），要么把非 wasm 载体的 abi_version 定义为空并在服务端校验——**别在服务里私加枚举值** |
-| 5 | §4 设计的 9 个哨兵错误**全部不存在** | grep `ErrStrategyNotFound` / `ErrNoActiveVersion` / `ErrArtifactFetchFailed` / `ErrArtifactHashMismatch` / `ErrABIIncompatible` / `ErrArtifactTooLarge` / `ErrImportNotAllowed` / `ErrCompileFailed` / `ErrMountFailed` = 各 0 命中；`ErrUnsupportedCarrier` / `ErrArtifactNotFound` 也 0 | 错误语义这一列在实现前必须先落 contracts（QT-09 的 C3/C5 靠它）。其中 `ErrABIIncompatible` ↔ 既有 `ErrAbiVersionMismatch`、`ErrImportNotAllowed` ↔ 既有 `ErrImportNotWhitelisted` 语义重叠，**照设计名新建就是同一概念两处真相** |
+| 5 | §4 设计的 9 个哨兵错误**全部不存在**（**2026-11-30 订正：该结论已过时**，至少 `ErrStrategyNotFound` / `ErrNoActiveVersion` / `ErrArtifactHashMismatch` 已存在并用于生产，见 §6 头注） | grep `ErrStrategyNotFound` / `ErrNoActiveVersion` / `ErrArtifactFetchFailed` / `ErrArtifactHashMismatch` / `ErrABIIncompatible` / `ErrArtifactTooLarge` / `ErrImportNotAllowed` / `ErrCompileFailed` / `ErrMountFailed` = 各 0 命中；`ErrUnsupportedCarrier` / `ErrArtifactNotFound` 也 0（**上列为 2026-10-22 实测，已过时**） | 错误语义这一列在实现前必须先落 contracts（QT-09 的 C3/C5 靠它）。其中 `ErrABIIncompatible` ↔ 既有 `ErrAbiVersionMismatch`、`ErrImportNotAllowed` ↔ 既有 `ErrImportNotWhitelisted` 语义重叠，**照设计名新建就是同一概念两处真相** |
 | 6 | §2 已登记的 4 个 wire code 既不对应哨兵、也覆盖不到三道门 | `api-schema.md:39-44` 的 `no_active_version`/`artifact_invalid`/`abi_mismatch`/`version_not_found`；而 `ErrArtifactHashMismatch`/`ErrCompileFailed`/`ErrMountFailed`/`ErrArtifactFetchFailed` **没有任何 wire code** | Verify / Compile / Mount 三道门**没有对外错误面**。开工前补齐 §2（并按 QT-50 落 openapi.yaml，wire DTO 是生成物、禁手改） |
 | 7 | 内置策略的数是 **15 不是 14**，且多的那个正是 DSL 载体 | `GlobalRegister(s)` 在 `pkg/strategy/plugins/` 共 14 处 + `pkg/strategy/expression/strategy.go:354-361` 注册 `expression_template` | QT-41 ③-⑤ 的「14 个登记为 `carrier=builtin`」会**漏掉 `carrier=dsl` 这一条腿**，而施工序的腿1 恰好依赖 DSL 资产化。G 裁决（保留 init + 同步登记）不变，但登记范围要按实测 15 处来 |
 
