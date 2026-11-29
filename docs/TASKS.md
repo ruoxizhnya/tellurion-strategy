@@ -33,7 +33,12 @@ completed-2026-11-13: `STRATEGY-CI-GATES` ✅（提交见 `git log --grep STRATE
 - **④ 约束与非目标**：不做参数优化、不跑回测、不计算信号（目标 §4）；**不重建验证框架**（目标 §5.3）；不把 verdict 全文存进资产库（只存引用 + 摘要 hash）；**verdict 形状是否进 `contracts` 由是否 ≥2 仓共享决定**，当前只有 core 冻结要读，先不加契约。
 - **⑤ 验收**（可机械执行）：① `go test ./internal/asset -run 'TestPromote_RequiresPassedEvidence|TestPromote_RejectsUnassessed|TestEvidence_StaleAfterInvalidRun' -count=1` PASS（无引用 409 `evidence_missing`；verdict 未通过 409 `evidence_not_passed`；引用 run 失效后状态为 `evidence_stale`）；② 破坏验证：把门禁判断临时短路为 true ⇒ 用例 ① 的前两条红；③ 读面：`GET /api/assets/{id}/versions/{v2}` 返回 `evidence{verdict_id, run_hashes, status}`。
 - **⑥ 边界**：登记字段、`promote` 门与读面在本仓；verdict 产出归 `tellurion-agent`；冻结与对照口径归 `tellurion`（`CORE-V2-P1D-FREEZE-V1`）。
-- **重开条件**：P1b 与 P1c 通过（verdict 有真实产出）。
+- **⑦ 待裁设计点（2026-11-30 施工前复核发现，未裁不得开工）**：③ 只定义了「只读引用字段 + 只读读面」，**没有定义谁写这条引用**——写入面缺省，门禁就无法区分「真凭证」与「自填凭证」。三条候选与各自风险：
+  - **A. 本仓内部端点写**（对齐既有 `RegisterArtifact` 内部回填形态）：调用方（agent / orchestration）凭内部凭据登记引用。风险 = 内部端点若与 public 面共用鉴权，等于把门禁降级成「谁都能写」；须明确内部凭据来源与「登记只接受不可自证的 verdict 三元组 + 摘要 hash」。
+  - **B. `promote` body 携带 `verdict_id`**：最省事，但 **public `promote` 自证**——调用方编一个 `verdict_id` 就能过门，门禁形同虚设，且与 ④「不复制 verdict 全文」冲突（要么信字符串、要么回查 agent）。
+  - **C. orchestration 提交时携带**：口径最干净（凭证随产物链路走），但把门禁依赖压到跨仓时序上，本仓无法独立验证；需先定「orchestration 缺字段时是拒收还是留空」。
+  - 共性硬约束：无论选哪条，**`promote` 不得接受请求方自报的 `pass` 结论**，只能引用本仓已登记、且能回溯到产生它的 run 三 hash 的记录。
+- **重开条件**（三条同时满足才可解挂）：① P1b 通过（verdict 有真实产出，非 fixture）；② P1c 通过；③ ⑦ 的写入面已裁决并落进本条目（三选一并写明内部凭据来源）。未满足任一条即维持 ⏸，不得以「先做字段后补写入面」方式分段开工。
 
 ### STRATEGY-V2-P1D-FROZEN-V1-IDENTITY · 冻结 V1 的资产侧身份（不可变、可对账） [P2] ⏸
 
