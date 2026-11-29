@@ -1,3 +1,9 @@
+---
+status: active
+last-verified: 2026-11-30
+verified-by: 2026-11-30 文档治理：仅补 R1 frontmatter 并纳入入口索引，未重验文中命令
+---
+
 # 运行手册（SVC-STRAT-G4 ④）
 
 > 适用：`tellurion-strategy` 的资产服务（`cmd/assetservice`）与编译进程（`cmd/compiler`）。
