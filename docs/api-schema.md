@@ -347,13 +347,15 @@ verified-by: 2026-11-12 写侧收紧落地——13 业务端点 = 5 条公开读
 | W2 | `PUT /api/strategies/{id}/source` body `{source}` → `200 {version_hash}` | 内容寻址冲突（同 hash 已存在）= 幂等 200，**不是** 409 | `version_hash` = canonical JSON over `strategy_id+carrier+abi_version+scope+entry+source` 的 sha256（api.md §2 `:50-62`） | ⚠️ 策略侧 `version_hash` **零实现**；今天唯一在跑的同类函数是因子侧 `FactorDefinition.VersionHash()`（`pkg/domain/factor_def.go:151`），域前缀与字段集都不同，**不能拿来充当**（偏差 #3） |
 | W3 | `POST /api/strategies/{id}/build` → `202 {job_id}`（异步）→ 完成后 `artifact_hash` | 编译失败要有 code 且**可检索**；今天的 `staticcheck.CheckOrError` 返回**匿名 `fmt.Errorf`**，没有类型、没有 code，不可检索 | 同源码 × 两 toolchain → **两个 artifact 行**，各自可追溯（QT-41b ③-③） | ⛔ 编译管线不存在：无 `cmd/compiler`、无 TinyGo（`sandbox_test.go:6` 记录本机无 tinygo/wat2wasm）；agent 侧 `pipeline.go:634 validateCompilation` 只是临时目录 `go build` 的**检查**，**不产出字节 ⇒ 产不出 `artifact_hash`** |
 | W4 | `POST /api/strategies/{id}/versions/{hash}/validate` | 体积 / imports / 内存三类失败各自的 code | 校验结果随 `artifact_hash` 落库（内容寻址：同 hash 不重算） | 实物有三块可复用：`staticcheck.Check(code) []Finding`（`pkg/sandbox/staticcheck/staticcheck.go:245`）、`wasm.ValidateImports(cm)`（`abi_check.go:46`）、`wasm.ValidateArtifactAbi(cm, declared)`（`:148`）；**但都不返回 wire code**，需要 contracts 侧补哨兵族 |
-| W5 | `POST /api/strategies/{id}/versions/{hash}/promote` | 只能 promote `validated` 状态；未校验 → 409（code 未定） | **promote 不覆盖 artifact 行**（QT-41 ③-④）；响应必须带新 hash 供调用方主动失效缓存（F 裁决） | ⚠️ `active_version_hash` 列不存在，promote 今天**无处可写**；`active_artifact_hash` 更是只有工单里有（偏差 #1） |
-| W6 | `POST /api/strategies/{id}/versions/{hash}/deprecate` | 已 promote 版本可 deprecate；历史回测仍可解析（解析已 promote 的 hash 不因 deprecate 失败） | **1.0 之前**删符号无义务，但本仓的 wire 面一旦发布要按 C5 保留一个 MINOR（`tellurion-contracts:CT-02` 的版本规则表） | ⛔ `strategy_artifacts.status` 状态机（`built→validated→promoted/rejected/deprecated`）无表无实现 |
-| W7 | `GET /api/strategies/{id}/versions` → `[{status, version_hash, artifact_hash, toolchain}]` | 无版本 → `200 []`，**不是** `null`（DATA-14 的教训：空列表编码成 null 等于契约说谎） | 分页与排序键要现在定（后续加排序是 breaking） | ⛔ 同上，无表 |
+| W5 | `POST /api/strategies/{id}/versions/{hash}/promote` | 只能 promote `validated` 状态；未校验 → 409（code 未定） | **promote 不覆盖 artifact 行**（QT-41 ③-④）；响应必须带新 hash 供调用方主动失效缓存（F 裁决） | ✅ 列与写点都已存在：`strategy.strategy_definitions.active_version_hash` / `active_artifact_hash`（`internal/asset/ddl.go:34-38`，含「两者同时为空或同时非空」CHECK），`SetActive` 落库（`internal/asset/store.go:125`），promote 端点有用例（`internal/httpapi/api_test.go:350`）。**2026-11-30 订正**：原「`active_version_hash` 列不存在 / promote 无处可写」表述作废 |
+| W6 | `POST /api/strategies/{id}/versions/{hash}/deprecate` | 已 promote 版本可 deprecate；历史回测仍可解析（解析已 promote 的 hash 不因 deprecate 失败） | **1.0 之前**删符号无义务，但本仓的 wire 面一旦发布要按 C5 保留一个 MINOR（`tellurion-contracts:CT-02` 的版本规则表） | ✅ 表与状态机都在：`strategy.strategy_artifacts.status` 的 CHECK 覆盖 `built/validated/promoted/rejected/deprecated`（`internal/asset/ddl.go:53-65`），deprecate 端点有用例（`internal/httpapi/api_test.go:424`）。**2026-11-30 订正**：原「无表无实现」作废 |
+| W7 | `GET /api/strategies/{id}/versions` → `[{status, version_hash, artifact_hash, toolchain}]` | 无版本 → `200 []`，**不是** `null`（DATA-14 的教训：空列表编码成 null 等于契约说谎） | 分页与排序键要现在定（后续加排序是 breaking） | ✅ 已实装：`internal/httpapi/api_test.go:292`（有版本）与 `:303`（空列表 200）。**2026-11-30 订正**：原「无表」作废 |
 
 > **2026-10-25 更新（QT-41c）**：W3 的「编译管线不存在」已收口——`cmd/compiler` + `internal/compilerclient`
 > 的跨进程闭环落地（build 端点 202 → 外部进程编译 → 内部端点回写状态）。wire 面**没有新增码**：
 > 状态回写复用 §2 既有 `invalid_transition` / `artifact_invalid` / `job_not_found` / `invalid_request`。
+
+> **2026-11-30 复核**：W5 / W6 / W7 的「今天的实物」已按代码订正（`active_version_hash` 列、`strategy_artifacts` 表与状态机、`/versions` 读面都存在）。W1~W4 本轮未重查，仍按 2026-10-25 口径阅读；引用前先读 `internal/asset` 与 `internal/httpapi` 的实际实现。
 
 ### 6.2 读侧端点（2，引擎只用这两个）
 
