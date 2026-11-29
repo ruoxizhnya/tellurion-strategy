@@ -1,7 +1,7 @@
 ---
 status: active
-last-verified: 2026-11-11
-verified-by: 文档对齐审计——端点计数校准（13 业务端点 + 2 探针）、contracts pin 升 `v0.9.0`、kit 依赖陈述纠正、剩余项归非目标、G4 收口后状态同步
+last-verified: 2026-11-30
+verified-by: 2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节与本次治理修复；仅文档复核，未重验代码现状）；此前：文档对齐审计——端点计数校准（13 业务端点 + 2 探针）、contracts pin 升 `v0.9.0`、kit 依赖陈述纠正、剩余项归非目标、G4 收口后状态同步
 ---
 
 # 架构 — tellurion-strategy
