@@ -134,4 +134,17 @@ var migrationStatements = []string{
 				);
 		END IF;
 	END $$`,
+
+	// I-V25.P6（2026-12-01）：基线是否**曾经**建立。promote / 出厂种子置 active
+	// 即 true，deprecate 清 active **不回滚**——影子门禁用它区分「首次建立基线
+	// （免比较）」与「历史基线断档（必须显式拒绝）」，见 docs/TASKS.md。
+	`ALTER TABLE strategy.strategy_definitions
+		ADD COLUMN IF NOT EXISTS baseline_established BOOLEAN NOT NULL DEFAULT false`,
+
+	// I-V25.P6：晋级审计补两项门禁留痕——依据哪条基线身份、哪份 Δ 报告。
+	// 建立基线的首推没有对照，两列为空串（不是 NULL：读面与对账都按字符串比）。
+	`ALTER TABLE strategy.strategy_promotions
+		ADD COLUMN IF NOT EXISTS baseline_identity_hash CHAR(64) NOT NULL DEFAULT ''`,
+	`ALTER TABLE strategy.strategy_promotions
+		ADD COLUMN IF NOT EXISTS shadow_report_ref TEXT NOT NULL DEFAULT ''`,
 }

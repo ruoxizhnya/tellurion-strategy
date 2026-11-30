@@ -159,7 +159,13 @@ func TestService_RegisterBuiltinsDoesNotOverwriteHumanPromotion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Promote(ctx, "momentum", human.VersionHash, ""); err != nil {
+	// 替换出厂种子留下的线上基线要过影子门禁（I-V25.P6）：基线=出厂版本、候选=人工版本。
+	seededDef, err := store.GetDefinition(ctx, "momentum")
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := comparison("momentum", seededDef.ActiveVersionHash, "", human.VersionHash, "")
+	if _, err := svc.Promote(ctx, "momentum", human.VersionHash, "", evidence); err != nil {
 		t.Fatal(err)
 	}
 

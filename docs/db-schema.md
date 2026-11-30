@@ -1,7 +1,7 @@
 ---
 status: active
-last-verified: 2026-11-12
-verified-by: 文档对齐审计——builtin 版本级激活（ADR-0006）追加 `strategy_definitions_active_ck`，取代建表语句里「版本/artifact 同生同灭」的旧 CHECK；其余表结构与 2026-11-11 复核一致
+last-verified: 2026-12-01
+verified-by: I-V25.P6 影子门禁两项结构增量——`strategy_definitions.baseline_established` 与 `strategy_promotions.{baseline_identity_hash,shadow_report_ref}`；两条都是数组末尾的可重入 `ADD COLUMN IF NOT EXISTS`，已落地语句一字未改
 ---
 
 # DB Schema — tellurion-strategy
@@ -14,12 +14,12 @@ verified-by: 文档对齐审计——builtin 版本级激活（ADR-0006）追加
 
 | 表 | 内容 | 现状 |
 |---|---|---|
-| `strategy.strategy_definitions` | 定义（原 `strategies` 升级）：`carrier` / `abi_version` / `scope` / `capability` / `entry` / `active_version_hash` / **`active_artifact_hash`** | 改造（7 新列，见 §5 裁决） |
+| `strategy.strategy_definitions` | 定义（原 `strategies` 升级）：`carrier` / `abi_version` / `scope` / `capability` / `entry` / `active_version_hash` / **`active_artifact_hash`** / **`baseline_established`** | 改造（7 新列，见 §5 裁决）；`baseline_established` 于 2026-12-01 追加（I-V25.P6） |
 | `strategy.strategy_versions` | 源码版本：`version_hash`（内容寻址）/ `source` / `carrier` / `abi_version` / `scope` / `entry` | 新建 |
 | `strategy.strategy_artifacts` | artifact 元数据：`version_hash` + `artifact_hash` / `size_bytes` / `memory_limit_bytes` / `imports` / `toolchain` / `status` / `storage` / `compile_log` / `built_by` | 新建（主键 `(strategy_id, artifact_hash)`，见 §5 裁决） |
 | `strategy.strategy_artifact_blobs` | 字节码本体（本地栈 BYTEA，8 MiB 上限；`storage='url'` 未实现） | 新建 |
 | `strategy.strategy_build_jobs` | 编译作业：`job_id` / `version_hash` / `toolchain` / `state` / `artifact_hash` / **`error_code`** / `error` / `finished_at` | 新建（2026-10-24；job 跨重启可查）；`error_code` 于 2026-10-25 追加 |
-| `strategy.strategy_promotions` | promote 审计（append-only）：`strategy_id` / `version_hash` / `artifact_hash` / `actor` / `outcome` / `decided_at` | 新建（2026-11-07，SVC-STRAT-G1） |
+| `strategy.strategy_promotions` | promote 审计（append-only）：`strategy_id` / `version_hash` / `artifact_hash` / `actor` / `outcome` / `decided_at` / **`baseline_identity_hash`** / **`shadow_report_ref`** | 新建（2026-11-07，SVC-STRAT-G1）；两列门禁留痕于 2026-12-01 追加（I-V25.P6） |
 | `quant.external_signals` | 外部模型信号注入（`content_hash` 幂等去重，`SignalStrategy` 按 `as_of` 拉取） | **不属本仓** · owner = **core strategy-runtime 模块**（与 H5 裁决的 `quant.strategy_state` 同源，SPEC-R-02）；DDL 在 `tellurion:pkg/storage/postgres.go`（Migration 048），写者 `tellurion:pkg/strategy/signal_store.go` |
 
 约束：
@@ -38,6 +38,12 @@ verified-by: 文档对齐审计——builtin 版本级激活（ADR-0006）追加
 - `strategy_promotions`：`PRIMARY KEY (id)`（BIGSERIAL）+ `actor <> ''` + `outcome <> ''`；
   **不设外键**——策略/版本被删也不能连带抹掉审计；只追加，不 UPDATE / DELETE。
   写者只有 `internal/asset.PG.RecordPromotion`（HTTP 层在 promote 成功后调用，缺 `X-Actor` 时不写）。
+  `baseline_identity_hash CHAR(64) NOT NULL DEFAULT ''` 与 `shadow_report_ref TEXT NOT NULL DEFAULT ''`
+  是 I-V25.P6 的门禁留痕（依据哪条基线身份 / 哪份 Δ 报告）；建立基线的首推没有对照，两列为空串。
+- `strategy_definitions.baseline_established BOOLEAN NOT NULL DEFAULT false` 标记「曾经建立过线上基线」：
+  `promote` / 出厂种子置 active 即 true，`deprecate` 清 active **不回滚**。影子门禁用它区分「首次建立基线
+  （免比较）」与「历史基线断档（必须显式拒绝）」。迁移前已被清空 active 的旧行无法回溯（列默认 false），
+  由调用方显式带对照凭证 promote 一次即可转入新口径。
 - `version_hash` 由**源码 canonical 化后 sha256**派生，内容改必须改 hash。
   输入六项与域标签由 contracts `v0.5.0` 起提供（`StrategyVersionInput` / `DomainStrategyVersionHash`，G5 ③ 收编；现 pin `v0.9.0`），
   本仓不再定义第二份；域字符串逐字节未变，**历史 `version_hash` 全部仍然有效**。
@@ -106,6 +112,10 @@ QT-20 的 run 级参数投递。本仓登记 14 条 `carrier=builtin` 是**可�
   已落地的建表语句**一字未改**，空库 / 既有库都能重入执行。
 - **2026-11-07（SVC-STRAT-G1）**：新增 `strategy_promotions`（append-only 审计），迁移是数组末尾的
   `CREATE TABLE IF NOT EXISTS strategy.strategy_promotions (...)`；无外键、无回填，空库 / 既有库都可重入。
+- **2026-12-01（I-V25.P6 影子门禁）**：数组末尾追加三条可重入迁移——`strategy_definitions` 加
+  `baseline_established BOOLEAN NOT NULL DEFAULT false`，`strategy_promotions` 加
+  `baseline_identity_hash CHAR(64) NOT NULL DEFAULT ''` 与 `shadow_report_ref TEXT NOT NULL DEFAULT ''`。
+  已落地建表语句一字未改；无回填（见 §1 约束里对旧行的说明）。
 - **2026-11-09（SVC-CORE-STRAT-RETIRE）**：core 侧 Migration 011 的 `strategies` 建表与两条索引已退役（不在 core
   `migrationStatements()` 里）；`docs/migrations/011_add_strategies_table.sql` 仅作历史镜像保留、不执行。本仓 DDL 不受影响。
 - 每条必须可重入（`IF NOT EXISTS` / `IF EXISTS`），且能在空库上一次跑完。

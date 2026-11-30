@@ -157,7 +157,7 @@ func mustPromote(t *testing.T, svc *Service, id, versionHash string) Artifact {
 	if _, err := svc.ValidateVersion(ctx, id, versionHash, ""); err != nil {
 		t.Fatalf("ValidateVersion: %v", err)
 	}
-	a, err := svc.Promote(ctx, id, versionHash, "")
+	a, err := svc.Promote(ctx, id, versionHash, "", nil)
 	if err != nil {
 		t.Fatalf("Promote: %v", err)
 	}
@@ -849,7 +849,7 @@ func TestService_ValidateRejectsAndPromoteRequiresValidated(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 未 validate 就 promote → 409。
-	if _, err := svc.Promote(ctx, def.ID, v.VersionHash, ""); !errors.Is(err, ErrInvalidTransition) {
+	if _, err := svc.Promote(ctx, def.ID, v.VersionHash, "", nil); !errors.Is(err, ErrInvalidTransition) {
 		t.Fatalf("got %v, want ErrInvalidTransition", err)
 	}
 	if _, err := svc.ValidateVersion(ctx, def.ID, v.VersionHash, ""); err != nil {
@@ -881,7 +881,7 @@ func TestService_PromoteArtifactlessCarriers(t *testing.T) {
 				t.Fatal(err)
 			}
 			v := mustPutSource(t, svc, def.ID, "package strategy")
-			if _, err := svc.Promote(ctx, def.ID, v.VersionHash, ""); !errors.Is(err, ErrUnsupportedCarrier) {
+			if _, err := svc.Promote(ctx, def.ID, v.VersionHash, "", nil); !errors.Is(err, ErrUnsupportedCarrier) {
 				t.Fatalf("Promote(%s) = %v, want ErrUnsupportedCarrier", carrier, err)
 			}
 			got, err := store.GetDefinition(ctx, def.ID)
@@ -904,7 +904,7 @@ func TestService_PromoteArtifactlessCarriers(t *testing.T) {
 			t.Fatal(err)
 		}
 		v := mustPutSource(t, svc, def.ID, "momentum@builtin")
-		artifact, err := svc.Promote(ctx, def.ID, v.VersionHash, "")
+		artifact, err := svc.Promote(ctx, def.ID, v.VersionHash, "", nil)
 		if err != nil {
 			t.Fatalf("Promote(builtin): %v", err)
 		}
@@ -961,7 +961,7 @@ func TestService_MultipleToolchainsRequireExplicitChoice(t *testing.T) {
 	if _, err := svc.ValidateVersion(ctx, def.ID, v.VersionHash, "tinygo 0.34"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Promote(ctx, def.ID, v.VersionHash, "tinygo 0.34"); err != nil {
+	if _, err := svc.Promote(ctx, def.ID, v.VersionHash, "tinygo 0.34", nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := svc.ArtifactForVersion(ctx, def.ID, v.VersionHash, "go1.25 wasip1")
@@ -1101,7 +1101,7 @@ func TestService_SOArtifactRequiresExportedEntry(t *testing.T) {
 	if _, err := svc.ValidateVersion(ctx, def.ID, v.VersionHash, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Promote(ctx, def.ID, v.VersionHash, ""); err != nil {
+	if _, err := svc.Promote(ctx, def.ID, v.VersionHash, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.ArtifactForVersion(ctx, def.ID, v.VersionHash, ""); err != nil {

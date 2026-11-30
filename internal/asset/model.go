@@ -95,8 +95,12 @@ type Definition struct {
 	Entry              string
 	ActiveVersionHash  string
 	ActiveArtifactHash string
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
+	// BaselineEstablished 标记这条定义**曾经**建立过线上基线：promote / 出厂种子
+	// 置 active 即 true；deprecate 清空 active 后**不回落**。影子门禁（I-V25.P6）
+	// 用它区分「首次建立基线（免比较）」与「历史基线断档（必须显式拒绝）」。
+	BaselineEstablished bool
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
 }
 
 // Validate 校验定义的可执行形状。

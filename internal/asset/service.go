@@ -501,7 +501,11 @@ func (s *Service) ValidateVersion(ctx context.Context, id, versionHash, toolchai
 //
 // 状态与生效指针由 Store 在**一个事务**里写（PG）或一把锁内写（Memory）；
 // 两步分开写会留下「artifact 已 promoted、latest 还指旧字节」且无法自愈的状态。
-func (s *Service) Promote(ctx context.Context, id, versionHash, toolchain string) (Artifact, error) {
+//
+// 影子门禁（I-V25.P6）：`shadow` 是替换线上基线时必须携带的对照凭证。首次建立
+// 基线不比较（`shadow` 必须为 nil）；替换线上基线必须通过
+// `guardBaselineReplacement`；建立过基线但 active 断档一律显式拒绝。
+func (s *Service) Promote(ctx context.Context, id, versionHash, toolchain string, shadow *ShadowComparison) (Artifact, error) {
 	def, err := s.store.GetDefinition(ctx, id)
 	if err != nil {
 		return Artifact{}, err
@@ -517,6 +521,9 @@ func (s *Service) Promote(ctx context.Context, id, versionHash, toolchain string
 			return Artifact{}, err
 		}
 		if err := validateBuiltinActivation(def, version); err != nil {
+			return Artifact{}, err
+		}
+		if err := guardBaselineReplacement(def, versionHash, "", shadow); err != nil {
 			return Artifact{}, err
 		}
 		if err := s.store.SetActive(ctx, id, versionHash, ""); err != nil {
@@ -541,6 +548,9 @@ func (s *Service) Promote(ctx context.Context, id, versionHash, toolchain string
 	}
 	if a.Status != StatusValidated {
 		return Artifact{}, fmt.Errorf("%w: artifact %s is %s, want validated", ErrInvalidTransition, a.ArtifactHash, a.Status)
+	}
+	if err := guardBaselineReplacement(def, versionHash, a.ArtifactHash, shadow); err != nil {
+		return Artifact{}, err
 	}
 	if err := s.store.Promote(ctx, id, versionHash, a.ArtifactHash, "promoted"); err != nil {
 		return Artifact{}, err

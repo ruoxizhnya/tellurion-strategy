@@ -365,7 +365,7 @@ func TestPG_ServiceOnPG(t *testing.T) {
 	if _, err := svc.ValidateVersion(ctx, def.ID, v.VersionHash, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Promote(ctx, def.ID, v.VersionHash, ""); err != nil {
+	if _, err := svc.Promote(ctx, def.ID, v.VersionHash, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	resolved, err := svc.Resolve(ctx, def.ID, "latest")

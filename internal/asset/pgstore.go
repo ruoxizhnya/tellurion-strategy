@@ -93,10 +93,11 @@ func (p *PG) GetDefinition(ctx context.Context, id string) (Definition, error) {
 	)
 	err := p.pool.QueryRow(ctx, `
 		SELECT id, carrier, abi_version, scope, capability, entry,
-		       trim(active_version_hash), trim(active_artifact_hash), created_at, updated_at
+		       trim(active_version_hash), trim(active_artifact_hash),
+		       baseline_established, created_at, updated_at
 		  FROM strategy.strategy_definitions WHERE id = $1`, id).
 		Scan(&def.ID, &carrier, &def.ABIVersion, &scope, &capability, &def.Entry,
-			&activeV, &activeA, &def.CreatedAt, &def.UpdatedAt)
+			&activeV, &activeA, &def.BaselineEstablished, &def.CreatedAt, &def.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Definition{}, fmt.Errorf("%w: %q", ErrStrategyNotFound, id)
 	}
@@ -139,9 +140,11 @@ func (p *PG) SetActive(ctx context.Context, id, versionHash, artifactHash string
 	}
 	tag, err := p.pool.Exec(ctx, `
 		UPDATE strategy.strategy_definitions
-		   SET active_version_hash = $2, active_artifact_hash = $3, updated_at = $4
+		   SET active_version_hash = $2, active_artifact_hash = $3,
+		       baseline_established = baseline_established OR $5,
+		       updated_at = $4
 		 WHERE id = $1`,
-		id, nullable(versionHash), nullable(artifactHash), time.Now().UTC())
+		id, nullable(versionHash), nullable(artifactHash), time.Now().UTC(), versionHash != "")
 	if err != nil {
 		return err
 	}
@@ -228,7 +231,8 @@ func (p *PG) SeedBuiltin(ctx context.Context, def Definition, version Version) (
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE strategy.strategy_definitions
-		   SET active_version_hash = $2, active_artifact_hash = NULL, updated_at = $3
+		   SET active_version_hash = $2, active_artifact_hash = NULL,
+		       baseline_established = TRUE, updated_at = $3
 		 WHERE id = $1`, def.ID, version.VersionHash, def.UpdatedAt); err != nil {
 		return false, err
 	}
@@ -505,7 +509,8 @@ func (p *PG) Promote(ctx context.Context, id, versionHash, artifactHash, log str
 	}
 	tag, err := tx.Exec(ctx, `
 		UPDATE strategy.strategy_definitions
-		   SET active_version_hash = $2, active_artifact_hash = $3, updated_at = $4
+		   SET active_version_hash = $2, active_artifact_hash = $3,
+		       baseline_established = TRUE, updated_at = $4
 		 WHERE id = $1`, id, versionHash, artifactHash, time.Now().UTC())
 	if err != nil {
 		return err
@@ -532,7 +537,8 @@ func (p *PG) Deprecate(ctx context.Context, id, versionHash, artifactHash, log s
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE strategy.strategy_definitions
-		   SET active_version_hash = NULL, active_artifact_hash = NULL, updated_at = $3
+		   SET active_version_hash = NULL, active_artifact_hash = NULL,
+		       baseline_established = TRUE, updated_at = $3
 		 WHERE id = $1 AND active_artifact_hash = $2`, id, artifactHash, time.Now().UTC()); err != nil {
 		return err
 	}

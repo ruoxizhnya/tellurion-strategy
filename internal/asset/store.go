@@ -144,6 +144,9 @@ func (m *Memory) SetActive(ctx context.Context, id, versionHash, artifactHash st
 	}
 	s.def.ActiveVersionHash = versionHash
 	s.def.ActiveArtifactHash = artifactHash
+	if versionHash != "" {
+		s.def.BaselineEstablished = true
+	}
 	s.def.UpdatedAt = time.Now().UTC()
 	return nil
 }
@@ -171,6 +174,7 @@ func (m *Memory) SeedBuiltin(ctx context.Context, def Definition, version Versio
 		s.versions[version.VersionHash] = &cp
 		s.def.ActiveVersionHash = version.VersionHash
 		s.def.ActiveArtifactHash = ""
+		s.def.BaselineEstablished = true
 		s.def.UpdatedAt = def.UpdatedAt
 		return true, nil
 	}
@@ -178,6 +182,7 @@ func (m *Memory) SeedBuiltin(ctx context.Context, def Definition, version Versio
 	cp.Capability = def.Capability.Clone()
 	cp.ActiveVersionHash = version.VersionHash
 	cp.ActiveArtifactHash = ""
+	cp.BaselineEstablished = true
 	m.defs[def.ID] = &memStrategy{
 		def:       cp,
 		versions:  map[string]*Version{version.VersionHash: &version},
@@ -489,6 +494,7 @@ func (m *Memory) Promote(ctx context.Context, id, versionHash, artifactHash, log
 	}
 	s.def.ActiveVersionHash = versionHash
 	s.def.ActiveArtifactHash = artifactHash
+	s.def.BaselineEstablished = true
 	s.def.UpdatedAt = time.Now().UTC()
 	return nil
 }
@@ -521,6 +527,9 @@ func (m *Memory) Deprecate(ctx context.Context, id, versionHash, artifactHash, l
 	if s.def.ActiveArtifactHash == artifactHash {
 		s.def.ActiveVersionHash = ""
 		s.def.ActiveArtifactHash = ""
+		// 能走到这里说明这条 artifact 曾被 promote 过（状态机只允许 promoted →
+		// deprecated），历史基线确实存在；清指针不回滚这个事实（I-V25.P6）。
+		s.def.BaselineEstablished = true
 		s.def.UpdatedAt = time.Now().UTC()
 	}
 	return nil

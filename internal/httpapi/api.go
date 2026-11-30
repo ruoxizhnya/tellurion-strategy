@@ -241,6 +241,15 @@ type toolchainRequest struct {
 	Toolchain string `json:"toolchain"`
 }
 
+// promoteRequest 是 promote 的可选 body：工具链 + 影子对照凭证（I-V25.P6）。
+//
+// 单独一个类型而不是复用 toolchainRequest：`DisallowUnknownFields` 下，把
+// `shadow` 塞给 validate / deprecate 应当报错，而不是被静默忽略。
+type promoteRequest struct {
+	Toolchain string                  `json:"toolchain"`
+	Shadow    *asset.ShadowComparison `json:"shadow,omitempty"`
+}
+
 func (a *API) validateVersion(w http.ResponseWriter, r *http.Request) {
 	var req toolchainRequest
 	if !decodeOptionalJSON(w, r, maxJSONBody, &req) {
@@ -266,11 +275,11 @@ func (a *API) promote(w http.ResponseWriter, r *http.Request) {
 		writeError(w, fmt.Errorf("%w: %s header is required", errActorRequired, actorHeader))
 		return
 	}
-	var req toolchainRequest
+	var req promoteRequest
 	if !decodeOptionalJSON(w, r, maxJSONBody, &req) {
 		return
 	}
-	artifact, err := a.svc.Promote(r.Context(), r.PathValue("id"), r.PathValue("hash"), req.Toolchain)
+	artifact, err := a.svc.Promote(r.Context(), r.PathValue("id"), r.PathValue("hash"), req.Toolchain, req.Shadow)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -278,14 +287,20 @@ func (a *API) promote(w http.ResponseWriter, r *http.Request) {
 	if a.promotionLog != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), readyzTimeout)
 		defer cancel()
-		err := a.promotionLog.RecordPromotion(ctx, asset.PromotionEvent{
+		ev := asset.PromotionEvent{
 			StrategyID:   artifact.StrategyID,
 			VersionHash:  artifact.VersionHash,
 			ArtifactHash: artifact.ArtifactHash,
 			Actor:        actor,
 			Outcome:      string(artifact.Status),
 			DecidedAt:    time.Now().UTC(),
-		})
+		}
+		if req.Shadow != nil {
+			// 门禁已把凭证校验到自洽（否则不会走到这里），这里只落两项留痕引用。
+			ev.BaselineIdentityHash, _ = req.Shadow.Baseline.IdentityHash()
+			ev.ShadowReportRef = strings.TrimSpace(req.Shadow.ReportRef)
+		}
+		err := a.promotionLog.RecordPromotion(ctx, ev)
 		if err != nil {
 			writeError(w, fmt.Errorf("%w: %v", errAuditFailed, err))
 			return
@@ -639,6 +654,22 @@ func classify(err error) (int, string) {
 		return http.StatusBadRequest, "source_required"
 	case errors.Is(err, asset.ErrUnsupportedToolchain):
 		return http.StatusBadRequest, "unsupported_toolchain"
+	case errors.Is(err, asset.ErrInvalidBaseline), errors.Is(err, asset.ErrShadowEvidenceInvalid):
+		return http.StatusBadRequest, "shadow_evidence_invalid"
+	case errors.Is(err, asset.ErrShadowEvidenceMissing):
+		return http.StatusConflict, "shadow_evidence_missing"
+	case errors.Is(err, asset.ErrShadowInSample):
+		return http.StatusConflict, "shadow_in_sample"
+	case errors.Is(err, asset.ErrShadowBaselineMissing):
+		return http.StatusConflict, "shadow_baseline_missing"
+	case errors.Is(err, asset.ErrShadowBaselineMismatch):
+		return http.StatusConflict, "shadow_baseline_mismatch"
+	case errors.Is(err, asset.ErrShadowCandidateMismatch):
+		return http.StatusConflict, "shadow_candidate_mismatch"
+	case errors.Is(err, asset.ErrShadowMetricsNotMet):
+		return http.StatusConflict, "shadow_metrics_not_met"
+	case errors.Is(err, asset.ErrBaselineHistoryGap):
+		return http.StatusConflict, "baseline_history_gap"
 	case errors.Is(err, asset.ErrInvalidParameter), errors.Is(err, asset.ErrInvalidDefinition):
 		return http.StatusBadRequest, codeInvalidRequest
 

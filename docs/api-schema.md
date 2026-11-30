@@ -1,7 +1,7 @@
 ---
 status: active
-last-verified: 2026-11-12
-verified-by: 2026-11-12 写侧收紧落地——13 业务端点 = 5 条公开读 + 8 条受保护写（5 资产写：create / source / build / validate / deprecate + `/promote` + 2 `/internal/*`），另 2 探针；跨仓两步走已按序完成（agent 带 token 能力先发布 `tellurion-agent@a59631e`，本仓随后并入 `servedPolicy`；ADR-0005 + `STRAT-WRITE-AUTH-ROLLOUT`）。此前文档对齐审计——端点数校准、kit pin 记 `v0.2.0`、contracts pin 升 `v0.9.0`、promote 调用方按 ADR-0004 改为 agent/操作者直连
+last-verified: 2026-12-01
+verified-by: 2026-12-01 I-V25.P6 影子门禁——`promote` 可选 body 增 `shadow`（Δ 报告坐标 + 比较口径 + 基线/候选身份 + 逐条预注册指标），替换线上基线必须携带并通过；审计行增 `baseline_identity_hash` / `shadow_report_ref`，新增 8 个 400/409 领域码。此前：2026-11-12 写侧收紧落地——13 业务端点 = 5 条公开读 + 8 条受保护写（5 资产写：create / source / build / validate / deprecate + `/promote` + 2 `/internal/*`），另 2 探针；跨仓两步走已按序完成（agent 带 token 能力先发布 `tellurion-agent@a59631e`，本仓随后并入 `servedPolicy`；ADR-0005 + `STRAT-WRITE-AUTH-ROLLOUT`）。此前文档对齐审计——端点数校准、kit pin 记 `v0.2.0`、contracts pin 升 `v0.9.0`、promote 调用方按 ADR-0004 改为 agent/操作者直连
 ---
 
 # API Schema — tellurion-strategy
@@ -47,13 +47,15 @@ verified-by: 2026-11-12 写侧收紧落地——13 业务端点 = 5 条公开读
 | PUT | `/api/strategies/{id}/source` | 上传源码 → 算 `version_hash` 并登记版本 → 200 `{"version_hash": ...}` |
 | POST | `/api/strategies/{id}/build` | 触发编译（异步 job）→ artifact + `artifact_hash` → 202 `{"job_id": ...}` |
 | POST | `/api/strategies/{id}/versions/{hash}/validate` | 静态校验（imports 白名单 / 体积 / 内存上限）→ 200 artifact 视图 |
-| POST | `/api/strategies/{id}/versions/{hash}/promote` | 标为可用（写 `active_version_hash` / `active_artifact_hash`）→ 200 artifact 视图 |
+| POST | `/api/strategies/{id}/versions/{hash}/promote` | 标为可用（写 `active_version_hash` / `active_artifact_hash`）→ 200 artifact 视图；**替换线上基线**时必须在 body 携带 `shadow` 对照凭证（I-V25.P6） |
 | POST | `/api/strategies/{id}/versions/{hash}/deprecate` | 下线（不删，历史回测仍可解析）→ 200 artifact 视图 |
 | GET | `/api/strategies/{id}/versions` | 版本列表（status / hash / toolchain）；无版本返回 `[]`（不是 `null`） |
 | GET | `/api/strategies/{id}/builds/{job_id}` | 查询 build 作业（`202` 返回的 `job_id`）；跨重启可查，路径 id 必须与作业归属一致 |
 
 > `validate` / `promote` / `deprecate` / `artifact` 接受可选 body `{"toolchain": "..."}`（`artifact` 用同名 query 参数）；
 > 同一版本有多个工具链产物且未指定 toolchain 时返回 `409 ambiguous_artifact`，**不替调用方猜**。
+> `promote` 的 body 额外接受 `shadow`（影子对照凭证，见下方「promote 的影子对照门禁」）；`validate` / `deprecate`
+> 带 `shadow` 会因未知字段回 400 `invalid_request`（不静默忽略）。
 >
 > **builtin 载体（ADR-0006）**：builtin 是「内置载体指针」，实现编译在二进制里，**不产 artifact 是本质**。
 > 因此 `build` 对它始终 400 `unsupported_carrier`（文案指向 `validate → promote`）；`validate` 校验定义 / 源 /
@@ -61,13 +63,59 @@ verified-by: 2026-11-12 写侧收紧落地——13 业务端点 = 5 条公开读
 > `carrier=builtin` + `entry` 且 `artifact_hash=""`。`dsl` / `external` **没有**这条路径：validate 仍 404
 > `artifact_not_found`、promote 仍 400 `unsupported_carrier`（本仓没有它们的运行时实现，放开才会是假绿灯）。
 
+### promote 的影子对照门禁（I-V25.P6，2026-12-01）
+
+> 目的：**替换线上基线**必须有同口径、样本外、预注册指标达标的对照凭证；门禁不自动上线——
+> 通过后仍是一次带 `X-Actor` 的人工 promote。判定实现在 `internal/asset/promotions.go` 的
+> `guardBaselineReplacement`，阈值与显著性**不归本仓**（预注册指标与 Δ 报告归 analytics `I-V25.P3/P5`）。
+
+body 形状（可选；只在替换时必需）：
+
+```json
+{
+  "toolchain": "tinygo 0.34.0",
+  "shadow": {
+    "report_ref": "reports/v2/E-V25-2/delta/st_momentum-2026-12-01",
+    "basis": "out_of_sample",
+    "baseline": {
+      "strategy_id": "st_momentum", "version_hash": "<64hex>", "artifact_hash": "<64hex 或 builtin 空串>",
+      "param_pack":   {"id": "pp_default", "hash": "<64hex>"},
+      "data_snapshot":{"id": "snap_2026_11", "hash": "<64hex>"},
+      "engine_version": "core 2.0.0"
+    },
+    "candidate": { "…同 baseline 四项…" },
+    "metrics": [
+      {"metric_id": "sharpe_net", "metric_caliber_id": "cal_sharpe_net_v1",
+       "value": 0.42, "ci_low": 0.05, "ci_high": 0.79, "met": true}
+    ]
+  }
+}
+```
+
+判定规则（任一不成立即拒绝替换，active 指针不动）：
+
+| 情形 | 返回 |
+|---|---|
+| 有线上基线（`active_version_hash` 非空）且候选与线上不同，但没带 `shadow` | 409 `shadow_evidence_missing` |
+| `basis` 不是 `out_of_sample` | 409 `shadow_in_sample` |
+| 任一条预注册指标 `met=false` | 409 `shadow_metrics_not_met` |
+| `baseline` 的策略 id / 版本 / artifact 不是当前线上那一条 | 409 `shadow_baseline_mismatch` |
+| `candidate` 的策略 id / 版本 / artifact 不是本次 promote 目标 | 409 `shadow_candidate_mismatch` |
+| 没有线上基线却携带 `shadow`（无基线可比较） | 409 `shadow_baseline_missing` |
+| 建立过基线、当前 active 为空（被 deprecate / 被改状态） | 409 `baseline_history_gap`（显式拒绝，不当重建放行） |
+| 凭证形状不合法（空 `report_ref`、缺口径 id、CI 反向/NaN、重复指标、身份四项不齐） | 400 `shadow_evidence_invalid` |
+
+> 首次建立基线（从未建立过、当前无 active）**不需要**凭证；此时带 `shadow` 反而拒绝。
+> 放行后审计行落 `baseline_identity_hash`（基线身份内容寻址 hash）与 `shadow_report_ref`，
+> 读面 `/promotions` 一并返回。
+
 ### 读侧（引擎用前两个；promotions 供回测入口的 AI 闸门）
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
 | GET | `/api/strategies/{id}/resolve?ref={hash\|latest}` | 解析 `strategy_ref` → 元数据（含 `artifact_hash` / `entry` / `scope` / `capability` / `imports` / **`status`**） |
 | GET | `/api/strategies/{id}/versions/{hash}/artifact` | 下载字节码（响应头 `X-Artifact-Hash`，支持 `ETag` / `If-None-Match` → 304） |
-| GET | `/api/strategies/{id}/promotions?version_hash=&limit=&offset=` | promote 审计读面（K11 前置）：谁 / 何时 / 结论，新的在前 |
+| GET | `/api/strategies/{id}/promotions?version_hash=&limit=&offset=` | promote 审计读面（K11 前置）：谁 / 何时 / 结论 / 依据哪条基线身份与哪份 Δ 报告，新的在前 |
 
 > `ref` 三形态：空 / `latest` → definition 的 active；64 位小写 hex → 先按 `artifact_hash` 查、查不到再按
 > `version_hash` 解析到该版本当前 promoted 的 artifact（**回写实际 `artifact_hash`**）；`id@hash` → id 必须与路径一致。
@@ -124,7 +172,8 @@ verified-by: 2026-11-12 写侧收紧落地——13 业务端点 = 5 条公开读
 - 限流：进程内按身份分桶（令牌桶 50 rps / 突发 200；未鉴权端点共用一个 `open-access` 桶）。
   超限 → 429 `rate_limited` + `Retry-After: 1`。**鉴权先于限流**：401 / 403 不会被 429 顶替。
 - promote 额外要求受信头 `X-Actor`（由 agent / 操作者**直连本仓**时携带；ADR-0004 裁决 A——core 不做 promote 代理）：缺失 → 400 `actor_required`，
-  且**不写审计行**。成功 promote 追加一行 `strategy.strategy_promotions`（actor / decided_at / outcome）。
+  且**不写审计行**。成功 promote 追加一行 `strategy.strategy_promotions`（actor / decided_at / outcome /
+  baseline_identity_hash / shadow_report_ref）。
   审计写失败 → 500 `audit_failed`（promote 可能已生效，重试安全，但不会静默丢审计）。
 
 ### 内部面（编译服务专用，不经公网暴露）
@@ -155,6 +204,14 @@ verified-by: 2026-11-12 写侧收紧落地——13 业务端点 = 5 条公开读
 | 受保护路由角色不是 `service` | 403 + `forbidden` | 拒绝（不是权限不足的模糊化，本仓只有一档） |
 | promote 缺 `X-Actor`（受信头） | 400 + `actor_required` | 由 agent / 操作者补可信身份后重试（core 不代理 promote）；本仓不猜审批人 |
 | promote 审计写失败 | 500 + `audit_failed` | 查库确认 promote 是否已生效；重试只会得到 409，**不会补写审计** |
+| 替换线上基线却没带影子对照 | 409 + `shadow_evidence_missing` | 补 `shadow` 凭证重试（样本外 + 预注册指标全达标 + 基线与候选对齐当前状态） |
+| 对照凭证形状不合法（空 `report_ref` / 缺口径 id / CI 反向 / 重复指标 / 身份四项不齐） | 400 + `shadow_evidence_invalid` | 修凭证；本仓不猜阈值、不补默认值 |
+| 样本内比较 | 409 + `shadow_in_sample` | 用样本外对照重做；样本内比较不得作为晋级依据 |
+| 预注册指标未全部达标 | 409 + `shadow_metrics_not_met` | 回到研究侧；达标判定归 analytics 预注册口径 |
+| 凭证里的基线不是当前线上那一条 | 409 + `shadow_baseline_mismatch` | 用当前 active 的版本/artifact 重新对照 |
+| 凭证里的候选不是本次 promote 目标 | 409 + `shadow_candidate_mismatch` | 对照的候选必须就是本次要上线的字节 |
+| 没有线上基线却携带对照 | 409 + `shadow_baseline_missing` | 首次建立基线不带对照；有历史基线时先修复 active 指针 |
+| 建立过基线但当前 active 为空（deprecate / 被改状态） | 409 + `baseline_history_gap` | 显式拒绝重建；按运维流程恢复 active 后再走对照，不得静默重建基线 |
 | 超过令牌桶 | 429 + `rate_limited`（带 `Retry-After`） | 按 `Retry-After` 退避 |
 | 受保护路由未装配鉴权闸 | 503 + `auth_unavailable` | 部署缺陷，拒绝流量 |
 | 策略不存在 | 404 + `strategy_not_found` | 拒绝 |
@@ -418,7 +475,7 @@ QT-41b ③-⑤ 那句「Resolve/Fetch/Verify/Mount 分界」漏了 Compile 且�
 | 2 | `PUT /api/strategies/{id}/source` | v1 | 400 `invalid_request` / `source_required`；404 `strategy_not_found`；409 `storage_unsupported`；413 `payload_too_large` |
 | 3 | `POST /api/strategies/{id}/build` | v1 | 400 `invalid_request` / `unsupported_carrier` / `unsupported_toolchain`；404 `version_not_found`；503 `compile_unavailable`。**builtin 恒 400**，文案指向 `validate → promote`（ADR-0006） |
 | 4 | `POST /api/strategies/{id}/versions/{hash}/validate` | v1 | 400 `invalid_request` / `unsupported_toolchain`；404 `strategy_not_found` / `version_not_found` / `artifact_not_found`；409 `ambiguous_artifact` / `artifact_invalid` / `imports_not_allowed`。**builtin 不产 404 `artifact_not_found`**：改校验定义 / 源 / capability 结构契约，回 200 且 `artifact_hash=""`（ADR-0006） |
-| 5 | `POST /api/strategies/{id}/versions/{hash}/promote` | v1 | 400 `invalid_request` / `actor_required`；401 `unauthenticated`；403 `forbidden`；404 `strategy_not_found` / `version_not_found` / `artifact_not_found`；409 `ambiguous_artifact` / `artifact_invalid` / `imports_not_allowed` / `invalid_transition`；500 `audit_failed`；503 `auth_unavailable`。**builtin 允许版本级激活**：只写 `active_version_hash`，回 200 且 `artifact_hash=""`（ADR-0006）；dsl / external 仍 400 `unsupported_carrier` |
+| 5 | `POST /api/strategies/{id}/versions/{hash}/promote` | v1 | 400 `invalid_request` / `actor_required` / `shadow_evidence_invalid`；401 `unauthenticated`；403 `forbidden`；404 `strategy_not_found` / `version_not_found` / `artifact_not_found`；409 `ambiguous_artifact` / `artifact_invalid` / `imports_not_allowed` / `invalid_transition` / `shadow_evidence_missing` / `shadow_in_sample` / `shadow_metrics_not_met` / `shadow_baseline_mismatch` / `shadow_candidate_mismatch` / `shadow_baseline_missing` / `baseline_history_gap`；500 `audit_failed`；503 `auth_unavailable`。**builtin 允许版本级激活**：只写 `active_version_hash`，回 200 且 `artifact_hash=""`（ADR-0006）；dsl / external 仍 400 `unsupported_carrier` |
 | 6 | `POST /api/strategies/{id}/versions/{hash}/deprecate` | v1 | 400 `invalid_request`；404 `strategy_not_found` / `version_not_found` / `artifact_not_found`；409 `ambiguous_artifact` / `invalid_transition` |
 | 7 | `GET /api/strategies/{id}/versions` | v1 | 400 `invalid_request`（分页参数）；404 `strategy_not_found` |
 | 8 | `GET /api/strategies/{id}/builds/{job_id}` | v1 | 404 `job_not_found` |

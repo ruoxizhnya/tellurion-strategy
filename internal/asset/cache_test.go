@@ -213,7 +213,7 @@ func TestService_LatestCacheTTLAndPromoteInvalidation(t *testing.T) {
 	if _, err := svc.ValidateVersion(ctx, def.ID, v1.VersionHash, ""); err != nil {
 		t.Fatal(err)
 	}
-	promoted, err := svc.Promote(ctx, def.ID, v1.VersionHash, "")
+	promoted, err := svc.Promote(ctx, def.ID, v1.VersionHash, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,9 @@ func TestService_LatestCacheTTLAndPromoteInvalidation(t *testing.T) {
 	if _, err := svc.ValidateVersion(ctx, def.ID, v2.VersionHash, ""); err != nil {
 		t.Fatal(err)
 	}
-	promoted2, err := svc.Promote(ctx, def.ID, v2.VersionHash, "")
+	// 替换线上基线必须带影子对照（I-V25.P6）：样本外、指标全达标、基线=当前 active。
+	evidence := comparison(def.ID, promoted.VersionHash, promoted.ArtifactHash, v2.VersionHash, ArtifactHash(raw2))
+	promoted2, err := svc.Promote(ctx, def.ID, v2.VersionHash, "", evidence)
 	if err != nil {
 		t.Fatal(err)
 	}

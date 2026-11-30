@@ -65,6 +65,20 @@ var (
 
 	// ErrInvalidBaseline 是基线身份（V-25.P1）四项不齐或 hash 形状不合法。
 	ErrInvalidBaseline = errors.New("strategy: invalid baseline identity")
+
+	// 影子门禁（I-V25.P6）的拒绝族。晋级替换线上基线必须拿出样本外、预注册指标
+	// 全达标、基线与候选都对得上当前状态的对照凭证；任一条不成立即拒绝替换。
+	// 分码而不是统一 409：运维要能一眼区分「没交凭证」与「交了但样本内」。
+	ErrShadowEvidenceMissing   = errors.New("strategy: replacing the live baseline requires a shadow comparison")
+	ErrShadowEvidenceInvalid   = errors.New("strategy: invalid shadow comparison")
+	ErrShadowInSample          = errors.New("strategy: in-sample comparison cannot justify a promotion")
+	ErrShadowBaselineMissing   = errors.New("strategy: no live baseline to compare against")
+	ErrShadowBaselineMismatch  = errors.New("strategy: shadow baseline is not the live baseline")
+	ErrShadowCandidateMismatch = errors.New("strategy: shadow candidate is not the promote target")
+	ErrShadowMetricsNotMet     = errors.New("strategy: pre-registered shadow metrics are not all met")
+	// ErrBaselineHistoryGap 是「建立过基线、但当前 active 指针为空」：不允许走
+	// 免比较重建路径（用户裁决 2026-12-01），必须显式拒绝而不是静默放行。
+	ErrBaselineHistoryGap = errors.New("strategy: baseline history exists but the active pointer is empty")
 )
 
 // 编译 / 资产错误族（QT-41b ④）：自 contracts v0.4.0 起由契约仓定义，

@@ -1,7 +1,7 @@
 ---
 status: active
-last-verified: 2026-11-11
-verified-by: 文档对齐审计——contracts pin 记 `v0.9.0`（`version_hash` 域标签自 `v0.5.0` 起收编，值不变）；主链路与编译支线复核无变化
+last-verified: 2026-12-01
+verified-by: I-V25.P6 影子门禁接入 promote 主链路——替换线上基线先过 `guardBaselineReplacement`（写 active 之前，409 分码拒绝、审计不落行），放行后审计落 `baseline_identity_hash` / `shadow_report_ref`；失败模式表补三行。此前：2026-11-11 文档对齐审计——contracts pin 记 `v0.9.0`（`version_hash` 域标签自 `v0.5.0` 起收编，值不变）；主链路与编译支线复核无变化
 ---
 
 # Dataflow — tellurion-strategy
@@ -62,7 +62,15 @@ verified-by: 文档对齐审计——contracts pin 记 `v0.9.0`（`version_hash`
    `job_id` 作记录主键。上报 running 失败按可重试处理且不占用编译尝试次数。
 4. `POST .../versions/{hash}/validate` → `Verify`：storage 分支 / 空字节 / 8 MiB / size 一致 / sha256 / abi 可解析 / memory 上限 / imports 白名单
    → wasm 再验 import section；so 再验导出符号表（`entry` 必须是已定义 GLOBAL/WEAK 符号）→ `built→validated`
-5. `POST .../versions/{hash}/promote` → 写 `active_version_hash` + `active_artifact_hash`（`validated→promoted`）
+5. `POST .../versions/{hash}/promote` → **先过影子门禁**（I-V25.P6，`guardBaselineReplacement`）→ 写
+   `active_version_hash` + `active_artifact_hash`（`validated→promoted`）
+   - **替换线上基线**（当前 active 非空且与候选不同）必须携带 `shadow` 对照：口径 `out_of_sample`、
+     基线条目 = 当前 active、候选项 = 本次 promote 目标、每条预注册指标 `met=true`；任一不成立 409 分码拒绝，
+     active 指针不动、审计行不写。
+   - **首次建立基线**（从未建立过、当前无 active）不比较；建立过基线但 active 已空（deprecate / 被改状态）
+     一律 409 `baseline_history_gap`，不允许静默重建。
+   - 放行后审计行落 `baseline_identity_hash`（基线身份四项的内容寻址 hash）+ `shadow_report_ref`（Δ 报告坐标）；
+     阈值、显著性与 Δ 报告内容**不在本仓**（analytics `I-V25.P3/P5`），本仓只判「是否已判达标」与身份自洽。
 6. 回测时：`GET .../resolve?ref=id@hash|latest|裸hash` → 元数据 → `GET .../artifact` 拉字节码（ETag = `artifact_hash`）
 7. 引擎按 `artifact_hash` 缓存：**同 hash 第二次不再请求**
 8. 服务侧缓存（E/F 裁决，2026-10-24 落地）：
@@ -80,6 +88,8 @@ verified-by: 文档对齐审计——contracts pin 记 `v0.9.0`（`version_hash`
 | latest 指针已变但缓存未过期 | 5 分钟内跑旧版本 | promote / deprecate 同进程主动失效；跨进程最多 300s（F 裁决的显式取舍） |
 | 源码改但 hash 没变 | 版本混乱 | canonical 化规则固定；`VersionHash` 输入集冻结 |
 | 校验被绕过 | 跑不可信字节码 | `promote` 只能从 `validated` 出发，`built`/`rejected` 一律 409 |
+| 用样本内 / 未达标对照替换线上基线 | 线上换成没被证明更好的版本 | 影子门禁（I-V25.P6）在写 active 前拒绝：`shadow_evidence_missing` / `shadow_in_sample` / `shadow_metrics_not_met` / `shadow_baseline_mismatch` / `shadow_candidate_mismatch` / `shadow_baseline_missing` / `baseline_history_gap` 全部 409，审计不落行 |
+| 基线被清空后静默重建 | 无对照的版本直接上线 | `strategy_definitions.baseline_established` 记住「曾建过基线」，deprecate 后不回滚 ⇒ 重建一律 `baseline_history_gap` |
 | 无 active 版本 | 引擎静默用内置策略 | **禁止**：404 `no_active_version` |
 | 版本 hash 不存在 | 引擎回退 latest | **禁止**：404 `version_not_found` |
 | 同版本多工具链且未指定 | 服务替调用方猜 | 409 `ambiguous_artifact` |
