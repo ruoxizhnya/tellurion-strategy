@@ -62,6 +62,9 @@ var (
 
 	// ErrInvalidParameter 是 HTTP 层参数形状错误（缺字段 / 未知字段 / 非法枚举值）。
 	ErrInvalidParameter = errors.New("strategy: invalid parameter")
+
+	// ErrInvalidBaseline 是基线身份（V-25.P1）四项不齐或 hash 形状不合法。
+	ErrInvalidBaseline = errors.New("strategy: invalid baseline identity")
 )
 
 // 编译 / 资产错误族（QT-41b ④）：自 contracts v0.4.0 起由契约仓定义，
