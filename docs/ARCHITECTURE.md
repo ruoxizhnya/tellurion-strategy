@@ -134,8 +134,23 @@ tellurion-strategy  ──(HTTP 读)──►  core 引擎
 
 ## 9. v2.0 目标增量（目标，非现状）
 
-> 本节只记**本仓在 v2.0 中会多做什么**，是目标而非现状；现行行为以上文与三份契约为准。v2.0 的唯一目标真相在 `tellurion-docs:docs/design/v2-0-target-architecture.md`，本仓不复制其正文；施工只认 `tellurion:docs/TASKS.md` 的工单，所需 ADR 未 `Accepted` 前不得当成已批准，未触发不建设。（2026-11-30 增补）
+> 本节只记**本仓在 v2.0 中会多做什么**，是目标而非现状；现行行为以上文与三份契约为准。v2.0 的唯一目标真相在 `tellurion-docs:docs/design/v2-0-target-architecture.md`，本仓不复制其正文；施工只认 `tellurion:docs/TASKS.md` 的工单，所需 ADR 未 `Accepted` 前不得当成已批准，未触发不建设。（2026-11-30 首增；2026-12-01 下推补齐「位置 / 契约边界 / 依赖方向 / 验收指向」四要素）
 
+- **位置（v2 目标）**：策略**资产**层——登记通过精验的定义与版本、承载被冻结的 V1、管已审参数包版本；**执行不在这里**。v2.0 里本仓承担 4 组 `V-`（V-03 / V-25 / V-42 / V-43）的 7 个 `I-` 点，都是「身份与晋级」面，没有一个是算力或信号面。
 - **本仓增量**：登记通过精验的定义与版本、被冻结的 V1；仅当 V2 触发时管理已审参数包及其版本。
+- **对外契约边界**：形状来自 `contracts/engine`（`StrategyRef` / `ArtifactHash` / `HostABIContracts` / abi 与编译四哨兵，本仓只留同名别名不复制）；本仓自己的 HTTP 面见 `api-schema.md`。v2 目标**不新增执行面**：不接 core 的引擎，不写回测结果，编译腿仍只经 `cmd/compiler` 单向调用 + 内部端点回写。
+- **依赖方向**：上游 `contracts`（现 pin 版本见 §5）+ `pgx`（只在 `internal/asset/pgstore.go`）+ `kit`（只在传输层与进程入口）；被 core 经 HTTP 读。v2 不改变，且不得引入 `replace` 或 `go.work`。
+- **验收判据指向**：4 组 `V-` / 7 个 `I-` 点 / 6 条 `E-`，逐条见 §9.1。其中 `E-V43-1`、`E-V43-2` 在本仓当前记为**不可判定**（缺 `TestStagePromotion` 与上游 V1 五要素证据），不得写成通过，也不写成「暂缓」。
 - **门禁关联**：P1d（冻结一个 V1）、P2b（challenger 参数包对照）。
 - **不变边界**：不做参数优化、不跑回测、不计算信号；资产 ≠ 运行时。
+
+### 9.1 本仓承担的 `V-` 与验收判据指向（指针，2026-12-01 下推）
+
+> 只列 **ID 与落点**，不复述判据正文：判据原文 / 失败条件 / 命令以 `tellurion-docs:docs/design/v2-0-implementation-design.md` §3 为准，落地状态以 `tellurion-docs:docs/design/v2-0-landing-rate.md` 为准。`E-` 取自该点 `验收` 列与 §3 矩阵 `绑定 I-` 列的并集。
+
+| V | 本仓 `I-` 点 | 验收 `E-` |
+|---|---|---|
+| V-03 | I-V03.P3 | E-V03-1 |
+| V-25 | I-V25.P1、P6 | E-V25-1、E-V25-3 |
+| V-42 | I-V42.P6 | E-V42-4 |
+| V-43 | I-V43.P2、P3、P4 | E-V43-1、E-V43-2 |
