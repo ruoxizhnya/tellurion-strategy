@@ -85,18 +85,22 @@ completed-2026-11-13: `STRATEGY-CI-GATES` ✅（提交见 `git log --grep STRATE
 - **⑥ 边界**：门禁判定与审计引用在本仓 `internal/asset/promotions.go` + `service.go` + `ddl.go`；Δ 报告、阈值、预注册指标归 analytics；同口径运行 spec 归 core；证据账本归 orchestration；`I-V43` 的分级门禁（V2/V3 不可判）不在本单。
 - **收口（2026-12-01，`175b1cf`）**：`guardBaselineReplacement` 接入 `Promote`（builtin 与 wasm/so 两条路径都在写 active 之前判）；`strategy_definitions.baseline_established` 区分首次建立 / 历史断档（用户裁决：清空 active 后重建一律 `baseline_history_gap`）；`promote` body 增可选 `shadow`，8 个领域码进 api-schema；审计两列 + 读面回显。`TestShadowGate`（12 子例）/`TestShadowGate_PG`（真库）/`TestPromoteShadowGateHTTP` 全 PASS；`%TEMP%` 副本短路门禁 ⇒ 红、还原 ⇒ 绿；全仓覆盖率 78.1%（floor 72%）。证据同上文件。
 
-### STRATEGY-V2-W5-V43-STAGE-GATE · 分级准入的策略制品腿（V2 门禁 / 晋级回退单调性） [P2] ⏸
+### STRATEGY-V2-W5-V43-STAGE-GATE · 分级准入的策略制品腿（V2 门禁 / 晋级回退单调性） [P2] ⏸（P2 不可判分支已落地，P4 未做）
 
-> 档 5（v2 门禁）· 来源：v2 实现设计 §1 `I-V43.P2/P4` + §2.2 W5 ⑥/⑨ + §3 `E-V43-1/E-V43-2` · 依赖：`I-V42.P1~P3`（路由/参数包身份）+ V2 参数包存在
+> 档 5（v2 门禁）· 来源：v2 实现设计 §1 `I-V43.P2/P4` + §2.2 W5 ⑥/⑨ + §3 `E-V43-1/E-V43-2` · 依赖：`I-V42.P1~P3`（路由/参数包判定口径）
 
 - **① 目标**：策略制品侧的分级准入——V2 参数包门禁在缺少被门禁对象时**判不可判、保持原级**，晋级/回退按阶段单调（不跳级、不借回退绕过）。
-- **② 上下文（实测）**：本仓无参数包概念（`docs/TASKS.md` 的 `STRATEGY-V2-P1D-FROZEN-V1-IDENTITY` 明写「不做参数包」）；core 侧前置实测**不存在**：`pkg/router/gate.go`、`internal/champion/stage_gate.go`、`reports/v2/E-V43-1/` 均无；orch 证据账本已具备（`I-V43.P5` 复用）。
-- **③ 要求**：① `internal/asset/v2_gate.go` 在参数包缺失时返回「不可判」而非放行/拒绝；② `promotions.go` 增阶段单调：跳级与回退绕过拒绝；③ 证据引用沿用既有 `baseline_identity_hash`/`shadow_report_ref` 形态扩展，不另立第三本账（ADR-045 D8）。
-- **④ 约束与非目标**：不在本仓造参数包；不做 V3 训练链路（`I-V43.P3` 挂起）；不改 core 冻结节（归 `I-V44.P6`/`I-V43.P6`）。
-- **⑤ 验收**（重开后填）：`go test ./internal/asset -run 'TestV2GateUndecidable|TestStagePromotion' -count=1` PASS + `reports/v2/E-V43-1/` 由 core/orch 侧出报告。
+- **② 上下文（实测，2026-12-01）**：本仓无参数包本体（`STRATEGY-V2-P1D-FROZEN-V1-IDENTITY` 明写「不做参数包」，ADR-045 D8 也不进因子账本）；core 侧前置**已齐**：`internal/champion/stage_gate.go`（`dec0f0f` + 本轮五要素补记）、`pkg/router/enable.go`（`c5295c0`）；orch 证据账本已具备（`I-V43.P5` 复用）。**原台账把「V2 参数包存在」当成施工前置，与设计相反** —— 设计 `I-V43.P2` 的原话是「无参数包⇒不可判，保持原级」，即门禁**本就该在没有参数包时建成并只走不可判分支**。
+- **③ 要求**：① `internal/asset/v2_gate.go` 三态（`passed` / `rejected` / `undecidable`），参数包缺失或无身份 hash ⇒ `undecidable` 并点名 `v2_parameter_pack`；身份在场但判定口径（质量/可解释/校准，`I-V42.P1~P3`）未落地 ⇒ 仍 `undecidable` 并点名 `v2_gate_criteria`；`Promote()` 只认 `passed`。**已完成**。② `promotions.go` 增阶段单调：跳级与回退绕过拒绝（`I-V43.P4`）。**未做**。③ 证据引用沿用既有 `baseline_identity_hash`/`shadow_report_ref` 形态扩展，不另立第三本账（ADR-045 D8）。
+- **④ 约束与非目标**：不在本仓造参数包；不做 V3 训练链路（`I-V43.P3` 挂起）；不改 core 冻结节（归 `I-V44.P6`/`I-V43.P6`）；V2 参数包的判定口径不在这里发明（归 `I-V42.P1~P3`），口径未落地前不返回 `passed`。
+- **⑤ 验收**：`go test ./internal/asset -run TestV2GateUndecidable -count=1` PASS —— 它只证明**不可判分支**（参数包缺席、无身份 hash、身份在场但口径未落地三条都 `undecidable` 且 `Promote()==false`），**不证明判定分支**；`TestStagePromotion`（P4）未建。**E-V43-1 / E-V43-2 在本仓当前是「不可判定」**：E-V43-1 需要 P2 的判定分支可用 + core V1 五要素**验收证据**（E-V44-1/2/3）产出 + P3 解挂；E-V43-2 需要 P4。按验收矩阵通则，**不可判定期间不得记为通过，也不得写成「暂缓」**——要写成「不可判定（缺 X、Y）」，缺什么点名什么。
 - **⑥ 边界**：策略制品侧门禁在本仓；V1 门禁与身份冻结归 core（`I-V43.P1/P6`、`I-V44.P6`）；证据账本归 orchestration（`I-V43.P5`）。
-- **重开条件**（三条同时满足才可解挂）：① core `pkg/router/gate.go` 与 `internal/champion/stage_gate.go` 落地（`I-V42.P1~P3`、`I-V43.P1` 通过）；② V2 参数包身份存在（否则 `TestV2GateUndecidable` 只能验证「不可判」，不能验证判定分支）；③ V1 五要素验收完成（`I-V44.P5/P6`，V1 未冻结不得启动 V2/V3，见设计 §2.2 W3 备注）。
-- **最近复核（2026-12-01）**：三条均不成立 ⇒ 维持 ⏸；本仓 W3 不施工，`E-V43-1/E-V43-2` 在本仓**不得声称通过**。
+- **状态与解挂条件（2026-12-01 复核后重写）**：
+  - 已成立：core `stage_gate.go` + `pkg/router/enable.go` 落地（原重开条件①）；
+  - 已落地但只覆盖不可判分支：本仓 `v2_gate.go`（原重开条件②从「施工前置」改为「**判定分支的验证前置**」——等 `I-V42.P1~P3` 给出判定口径、参数包身份存在后，再补 `TestV2Gate` 判定分支）；
+  - 仍未成立：V1 五要素**验收证据**（`E-V44-1/2/3`）未产出 ⇒ V1 未冻结，V2/V3 不得启动（设计 §2.2 W3 备注；core 侧五要素**门禁**已由 `TestV1Gate` 落地，但它只拦不生成证据）；`I-V43.P4` 未做。
+  - 因此本单**保持 ⏸**，剩余工作是「P4 阶段单调」与「等 V1 验收证据 / P2 判定口径」，不是「等参数包存在才开工」。
+- **最近复核（2026-12-01）**：设计原文判读 + 不可判分支落地；`E-V43-1/E-V43-2` 在本仓仍**不可判定**，不得声称通过。
 
 ## 二、跨仓指针（不在本仓，勿双写）
 
