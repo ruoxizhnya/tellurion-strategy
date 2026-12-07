@@ -791,6 +791,14 @@ func (s *Service) RegisterArtifact(ctx context.Context, a Artifact) (Artifact, e
 	return saved, nil
 }
 
+// VersionFor 返回已登记的版本行（V3 M2 T4：定义聚合登记的唯一资产读面注入）。
+//
+// 只按显式 `version_hash` 查：不提供 latest 兜底——版本身份必须由调用方显式
+// pin（`internal/definition.Resolver` 的读面契约）。本方法不改任何 V2 语义。
+func (s *Service) VersionFor(ctx context.Context, id, versionHash string) (Version, error) {
+	return s.store.GetVersion(ctx, id, versionHash)
+}
+
 // pickArtifact 按 (version, toolchain) 选一行；toolchain 为空且多行 → 409。
 func (s *Service) pickArtifact(ctx context.Context, id, versionHash, toolchain string) (Artifact, error) {
 	artifacts, err := s.store.ArtifactsForVersion(ctx, id, versionHash)

@@ -1,12 +1,13 @@
 ---
 status: active
-last-verified: 2026-12-01
-verified-by: I-V25.P6 影子门禁两项结构增量——`strategy_definitions.baseline_established` 与 `strategy_promotions.{baseline_identity_hash,shadow_report_ref}`；两条都是数组末尾的可重入 `ADD COLUMN IF NOT EXISTS`，已落地语句一字未改
+last-verified: 2026-12-07
+verified-by: V3 M2 T4——新增 `strategy.strategy_definition_aggregates`（定义聚合登记账，append-only、按 definition_hash 幂等）与 `strategy.frozen_champions`（冠军冻结节 + 解冻审计，append-only + 活跃唯一部分索引）；两条都是数组末尾的可重入新建语句，已落地语句一字未改。此前：2026-12-01 I-V25.P6 两项结构增量
 ---
 
 # DB Schema — tellurion-strategy
 
-> **所有权声明**：本仓**拥有 `strategy` schema 的 DDL**：策略定义、版本、artifact 元数据、字节码、编译作业与 promote 审计。是这六张表的唯一写者。
+> **所有权声明**：本仓**拥有 `strategy` schema 的 DDL**：策略定义、版本、artifact 元数据、字节码、编译作业、promote 审计、
+> V3 M2 T4 的定义聚合登记账与冠军冻结节账（`strategy_definition_aggregates` / `frozen_champions`）。是这八张表的唯一写者。
 > 上级依据：`tellurion:docs/design/qt-decoupling/data-service-contract-and-ownership.md` §1 —— **DDL 只有一个 owner**，同一个 PG 实例、每服务一个 schema，将来拆库是"按 schema 搬走"而不是重写。
 > 本文件是本仓表结构的**唯一真相源**：代码里的建表语句与它不一致时，**改代码**；要改表结构，先改本文件（结构级变更还要立 ADR）。
 
@@ -20,6 +21,8 @@ verified-by: I-V25.P6 影子门禁两项结构增量——`strategy_definitions.
 | `strategy.strategy_artifact_blobs` | 字节码本体（本地栈 BYTEA，8 MiB 上限；`storage='url'` 未实现） | 新建 |
 | `strategy.strategy_build_jobs` | 编译作业：`job_id` / `version_hash` / `toolchain` / `state` / `artifact_hash` / **`error_code`** / `error` / `finished_at` | 新建（2026-10-24；job 跨重启可查）；`error_code` 于 2026-10-25 追加 |
 | `strategy.strategy_promotions` | promote 审计（append-only）：`strategy_id` / `version_hash` / `artifact_hash` / `actor` / `outcome` / `decided_at` / **`baseline_identity_hash`** / **`shadow_report_ref`** | 新建（2026-11-07，SVC-STRAT-G1）；两列门禁留痕于 2026-12-01 追加（I-V25.P6） |
+| `strategy.strategy_definition_aggregates` | V3 M2 T4 定义聚合登记账（append-only、按 `definition_hash` 幂等）：`definition_hash` PK / 坐标列（`strategy_id` / `version_hash` / `artifact_hash` / `config_hash` / `protocol_ref` / `universe_ref` / `label_ref` / `signal_refs` JSONB / `portfolio_ref` JSONB / `risk_policy_ref` / `execution_ref` / `cost_model_ref`）/ **`definition_json` JSONB**（密封后的 contracts `strategy.StrategyDefinition`）/ `created_at`；索引 `(strategy_id, definition_hash)` | 新建（2026-12-07，V3 M2 T4）。表名与 V2 的 `strategy_definitions` **刻意不同**：本表是 definition_hash（聚合身份）账，不是 V2 参数包门禁那本账——两表互不引用、互不改写。写者 `internal/registry.PG` |
+| `strategy.frozen_champions` | V3 M2 T4 冠军冻结节（append-only + 解冻审计）：`freeze_id` CHAR(32) PK / `strategy_id` / `definition_hash` / `artifact_hash` / `version_hash` / `protocol_ref` / `evidence_id` / `evidence_hash` / `review_refs` JSONB / `approved_by` / `approved_at` / **`set_hash`** / `unfrozen_at` / `unfrozen_by` / `unfrozen_reason` / `unfrozen_ref`；部分唯一索引 `(strategy_id) WHERE unfrozen_at IS NULL`（同一策略同时最多一个活跃冻结节） | 新建（2026-12-07，V3 M2 T4；存储 owner 归 strategy，设计 §6）。身份（`set_hash` / `freeze_id`）一律 contracts `frozen` 复算，不自报。写者 `internal/registry.PG` |
 | `quant.external_signals` | 外部模型信号注入（`content_hash` 幂等去重，`SignalStrategy` 按 `as_of` 拉取） | **不属本仓** · owner = **core strategy-runtime 模块**（与 H5 裁决的 `quant.strategy_state` 同源，SPEC-R-02）；DDL 在 `tellurion:pkg/storage/postgres.go`（Migration 048），写者 `tellurion:pkg/strategy/signal_store.go` |
 
 约束：
@@ -44,6 +47,19 @@ verified-by: I-V25.P6 影子门禁两项结构增量——`strategy_definitions.
   `promote` / 出厂种子置 active 即 true，`deprecate` 清 active **不回滚**。影子门禁用它区分「首次建立基线
   （免比较）」与「历史基线断档（必须显式拒绝）」。迁移前已被清空 active 的旧行无法回溯（列默认 false），
   由调用方显式带对照凭证 promote 一次即可转入新口径。
+- `strategy_definition_aggregates`（V3 M2 T4，2026-12-07）：`PRIMARY KEY (definition_hash)`（append-only，
+  同 hash 不写第二字节；同 hash 不同载荷 = 存储损坏，读面复算 503 `definition_recompute_mismatch`）。
+  `protocol_ref` / `universe_ref` / `label_ref` 三元组以 JSON 文本存 TEXT 列；`risk_policy_ref` NULL = 未绑定；
+  `definition_json` JSONB 是密封后的 contracts `strategy.StrategyDefinition`（含自身 `definition_hash`）。
+  读面**必须复算**：存储坐标重建 `Input` → `definition.Build` → definition_hash 逐字比对存储值。
+- `frozen_champions`（V3 M2 T4，2026-12-07）：`PRIMARY KEY (freeze_id)`（32 位小写 hex，由
+  `set_hash + approved_by + approved_at` 契约派生）；`set_hash` / `freeze_id` 一律 contracts `frozen` 复算。
+  append-only + 解冻审计：UPDATE 只允许写 `unfrozen_at` / `unfrozen_by` / `unfrozen_reason` / `unfrozen_ref`
+  四列（SQL 由列白名单生成，`internal/registry/pgstore.go` 的 `unfreezeWritableColumns` + 守卫测试
+  `TestUnfreezeSQLTouchesOnlyAuditColumns` 钉住）；身份列永不可改，解冻是追加审计不是删行。
+  部分唯一索引 `frozen_champions_active_strategy_idx ON (strategy_id) WHERE unfrozen_at IS NULL`
+  保证同一策略同时最多一个活跃冻结节；旧冻结节永久可读（`approved_at` TIMESTAMPTZ 与契约的
+  RFC3339 UTC 秒级 Z 结尾一一对应，写入侧已由 `frozen.Champion.Validate` 收口）。
 - `version_hash` 由**源码 canonical 化后 sha256**派生，内容改必须改 hash。
   输入六项与域标签由 contracts `v0.5.0` 起提供（`StrategyVersionInput` / `DomainStrategyVersionHash`，G5 ③ 收编；现 pin `v0.9.0`），
   本仓不再定义第二份；域字符串逐字节未变，**历史 `version_hash` 全部仍然有效**。

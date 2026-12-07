@@ -26,6 +26,12 @@ var servedPolicy = kithttp.MustNewPolicy(map[string]kithttp.Rule{
 	"POST /api/strategies/{id}/versions/{hash}/deprecate": {Roles: []string{"service"}},
 	"POST /internal/strategies/{id}/artifacts":            {Roles: []string{"service"}},
 	"POST /internal/strategies/{id}/builds/{job_id}":      {Roles: []string{"service"}},
+	// V3 M2 T4（2026-12-07）：定义聚合登记与冠军冻结/解冻是三条新写面，与既有
+	// 八条同口径只认 service。冻结改变策略身份的可用性，登记建立聚合身份——
+	// 都是写操作，不因「读面语义」而放松。
+	"POST /api/strategies/{id}/definitions":        {Roles: []string{"service"}},
+	"POST /api/strategy-definitions/{id}/freeze":   {Roles: []string{"service"}},
+	"POST /api/strategy-definitions/{id}/unfreeze": {Roles: []string{"service"}},
 })
 
 // ServedPolicyEntries 返回实际生效的策略表副本（守卫测试用）。

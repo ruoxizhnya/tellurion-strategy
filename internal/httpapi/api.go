@@ -18,8 +18,11 @@ import (
 	"time"
 
 	contracts "github.com/ruoxizhnya/tellurion-contracts/engine"
+	"github.com/ruoxizhnya/tellurion-contracts/research"
+	contractsstrategy "github.com/ruoxizhnya/tellurion-contracts/strategy"
 
 	"tellurion-strategy/internal/asset"
+	"tellurion-strategy/internal/registry"
 )
 
 // 请求体上限：源码 1 MiB + JSON 转义余量；内部登记含 base64 字节（8 MiB × 4/3）。
@@ -51,9 +54,12 @@ var (
 	// errAuditUnavailable 表示审计读面没装配存储：读不到 ≠ 没有审批行，
 	// 必须 503 而不是回一份空列表。
 	errAuditUnavailable = errors.New("promotion audit is not configured")
+	// errRegistryUnavailable 表示 V3 M2 T4 的定义聚合登记读面没装配：读不到 ≠
+	// 没有登记行，必须 503 而不是回一份空结果（与 promotion 审计同口径）。
+	errRegistryUnavailable = errors.New("definition registry is not configured")
 )
 
-// API 是 13 个业务端点（5 条公开读 + 8 条受保护写）+ 2 个探针的路由器。
+// API 是业务端点（5+2 条公开读 + 11 条受保护写）+ 2 个探针的路由器。
 type API struct {
 	svc          *asset.Service
 	mux          *http.ServeMux
@@ -61,6 +67,7 @@ type API struct {
 	limiter      *rateLimiter
 	readiness    func(context.Context) error
 	promotionLog asset.PromotionLog
+	registry     *registry.Service
 }
 
 // Option 按需装配鉴权闸、限流、就绪检查与 promote 审计。
@@ -76,6 +83,12 @@ func WithReadiness(check func(context.Context) error) Option {
 // 未装配时（单仓测试）promote 不写审计行。
 func WithPromotionLog(l asset.PromotionLog) Option {
 	return func(a *API) { a.promotionLog = l }
+}
+
+// WithDefinitionRegistry 注入 V3 M2 T4 的定义聚合登记读面与冠军冻结服务。
+// 未装配时五条新端点 503 registry_unavailable（不伪装成「没有数据」）。
+func WithDefinitionRegistry(reg *registry.Service) Option {
+	return func(a *API) { a.registry = reg }
 }
 
 // WithRateLimit 覆盖默认限流（每秒 perSecond 个令牌、突发 burst）。
@@ -124,12 +137,19 @@ func (a *API) register() {
 	a.mux.HandleFunc("POST /internal/strategies/{id}/artifacts", a.requireAuth(a.registerArtifact))
 	a.mux.HandleFunc("POST /internal/strategies/{id}/builds/{job_id}", a.requireAuth(a.reportBuildJob))
 
-	// 其余 5 条读端点保持公开：靠端口隔离，不在策略表里。
+	// V3 M2 T4：定义聚合登记与冠军冻结/解冻（写侧，service-only）。
+	a.mux.HandleFunc("POST /api/strategies/{id}/definitions", a.requireAuth(a.registerDefinition))
+	a.mux.HandleFunc("POST /api/strategy-definitions/{id}/freeze", a.requireAuth(a.freezeChampion))
+	a.mux.HandleFunc("POST /api/strategy-definitions/{id}/unfreeze", a.requireAuth(a.unfreezeChampion))
+
+	// 其余读端点保持公开：靠端口隔离，不在策略表里。
 	a.mux.HandleFunc("GET /api/strategies/{id}/versions", a.openRoute(a.listVersions))
 	a.mux.HandleFunc("GET /api/strategies/{id}/promotions", a.openRoute(a.listPromotions))
 	a.mux.HandleFunc("GET /api/strategies/{id}/builds/{job_id}", a.openRoute(a.getBuildJob))
 	a.mux.HandleFunc("GET /api/strategies/{id}/resolve", a.openRoute(a.resolve))
 	a.mux.HandleFunc("GET /api/strategies/{id}/versions/{hash}/artifact", a.openRoute(a.downloadArtifact))
+	a.mux.HandleFunc("GET /api/strategy-definitions/{id}", a.openRoute(a.getStrategyDefinition))
+	a.mux.HandleFunc("GET /api/strategy-definitions/{id}/frozen-state", a.openRoute(a.frozenState))
 }
 
 // Handler 返回可挂到任意 http.Server 的路由。
@@ -310,6 +330,15 @@ func (a *API) promote(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) deprecate(w http.ResponseWriter, r *http.Request) {
+	// 冻结期写入拒（V3 M2 设计 §3.5）：活跃冻结节存在且覆盖 path hash ⇒ 409
+	// strategy_frozen。registry 未装配时跳过（没有 registry 的进程不可能有
+	// 冻结节——冻结账就在 registry 的存储里）。其余 V2 语义一行未动。
+	if a.registry != nil {
+		if err := a.registry.GuardDeprecate(r.Context(), r.PathValue("id"), r.PathValue("hash")); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
 	var req toolchainRequest
 	if !decodeOptionalJSON(w, r, maxJSONBody, &req) {
 		return
@@ -525,6 +554,177 @@ func (a *API) reportBuildJob(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, job)
 }
 
+// ─── 定义聚合与冠军冻结（V3 M2 T4）────────────────────────────
+
+// registerDefinitionRequest 是 POST /api/strategies/{id}/definitions 的 body：
+// `definition.Input` 的坐标字段（严格解码；`version_hash` 必填 = 显式 pin，
+// 禁 latest；artifact / 资产版本身份由服务端从 asset 读面读回，不接受自报）。
+type registerDefinitionRequest struct {
+	Version       string                        `json:"version"`
+	VersionHash   string                        `json:"version_hash"`
+	ProtocolRef   research.ProtocolRef          `json:"protocol_ref"`
+	UniverseRef   research.SpecRef              `json:"universe_ref"`
+	LabelRef      research.SpecRef              `json:"label_ref"`
+	SignalRefs    []contractsstrategy.SignalRef `json:"signal_refs"`
+	PortfolioRef  contractsstrategy.PolicyRef   `json:"portfolio_ref"`
+	RiskPolicyRef *string                       `json:"risk_policy_ref"`
+	ExecutionRef  string                        `json:"execution_ref"`
+	CostModelRef  string                        `json:"cost_model_ref"`
+	ConfigHash    string                        `json:"config_hash"`
+}
+
+// registerDefinition 登记一个密封的策略定义聚合。同 definition_hash 同载荷重
+// 登记幂等 200；首次 201。冻结期登记不同定义 ⇒ 409 strategy_frozen。
+func (a *API) registerDefinition(w http.ResponseWriter, r *http.Request) {
+	if a.registry == nil {
+		writeError(w, errRegistryUnavailable)
+		return
+	}
+	var req registerDefinitionRequest
+	if !decodeJSON(w, r, maxJSONBody, &req) {
+		return
+	}
+	agg, reused, err := a.registry.RegisterDefinition(r.Context(), r.PathValue("id"), registry.RegisterInput{
+		Version:       req.Version,
+		VersionHash:   req.VersionHash,
+		ProtocolRef:   req.ProtocolRef,
+		UniverseRef:   req.UniverseRef,
+		LabelRef:      req.LabelRef,
+		SignalRefs:    req.SignalRefs,
+		PortfolioRef:  req.PortfolioRef,
+		RiskPolicyRef: req.RiskPolicyRef,
+		ExecutionRef:  req.ExecutionRef,
+		CostModelRef:  req.CostModelRef,
+		ConfigHash:    req.ConfigHash,
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	status := http.StatusCreated
+	if reused {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, aggregateView(agg))
+}
+
+// aggregateView 是登记行的 wire 形状；definition 原样回存储的密封 JSON。
+func aggregateView(agg registry.Aggregate) map[string]any {
+	return map[string]any{
+		"definition_hash": agg.DefinitionHash,
+		"strategy_id":     agg.StrategyID,
+		"version_hash":    agg.VersionHash,
+		"artifact_hash":   agg.ArtifactHash,
+		"config_hash":     agg.ConfigHash,
+		"created_at":      agg.CreatedAt,
+		"definition":      json.RawMessage(agg.DefinitionJSON),
+	}
+}
+
+// getStrategyDefinition 是定义聚合的读面：**必须复算**（存储坐标 → Build →
+// definition_hash 逐字比对；不一致 ⇒ 503 definition_recompute_mismatch——那是
+// 存储损坏的信号，不得静默返回）。缺 definition_hash 参数 ⇒ 400。
+func (a *API) getStrategyDefinition(w http.ResponseWriter, r *http.Request) {
+	if a.registry == nil {
+		writeError(w, errRegistryUnavailable)
+		return
+	}
+	definitionHash := strings.TrimSpace(r.URL.Query().Get("definition_hash"))
+	if definitionHash == "" {
+		writeError(w, fmt.Errorf("%w: definition_hash query parameter is required", asset.ErrInvalidParameter))
+		return
+	}
+	def, err := a.registry.Definition(r.Context(), r.PathValue("id"), definitionHash)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, def)
+}
+
+// freezeRequest 是 POST /api/strategy-definitions/{id}/freeze 的 body：冻结节
+// 字段**不含** freeze_id / set_hash——两个身份一律由 contracts frozen 复算。
+type freezeRequest struct {
+	DefinitionHash string   `json:"definition_hash"`
+	ArtifactHash   string   `json:"artifact_hash"`
+	VersionHash    string   `json:"version_hash"`
+	ProtocolRef    string   `json:"protocol_ref"`
+	EvidenceID     string   `json:"evidence_id"`
+	EvidenceHash   string   `json:"evidence_hash"`
+	ReviewRefs     []string `json:"review_refs"`
+	ApprovedBy     string   `json:"approved_by"`
+	ApprovedAt     string   `json:"approved_at"`
+}
+
+func (a *API) freezeChampion(w http.ResponseWriter, r *http.Request) {
+	if a.registry == nil {
+		writeError(w, errRegistryUnavailable)
+		return
+	}
+	var req freezeRequest
+	if !decodeJSON(w, r, maxJSONBody, &req) {
+		return
+	}
+	champion, err := a.registry.Freeze(r.Context(), r.PathValue("id"), registry.FreezeInput{
+		DefinitionHash: req.DefinitionHash,
+		ArtifactHash:   req.ArtifactHash,
+		VersionHash:    req.VersionHash,
+		ProtocolRef:    req.ProtocolRef,
+		EvidenceID:     req.EvidenceID,
+		EvidenceHash:   req.EvidenceHash,
+		ReviewRefs:     req.ReviewRefs,
+		ApprovedBy:     req.ApprovedBy,
+		ApprovedAt:     req.ApprovedAt,
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, champion)
+}
+
+// unfreezeRequest 是解冻三件套：actor / reason / ref 全部必填（缺一 ⇒ 400
+// unfreeze_audit_missing）。解冻是审计，不是删行；身份列不可变。
+type unfreezeRequest struct {
+	Actor  string `json:"actor"`
+	Reason string `json:"reason"`
+	Ref    string `json:"ref"`
+}
+
+func (a *API) unfreezeChampion(w http.ResponseWriter, r *http.Request) {
+	if a.registry == nil {
+		writeError(w, errRegistryUnavailable)
+		return
+	}
+	var req unfreezeRequest
+	if !decodeJSON(w, r, maxJSONBody, &req) {
+		return
+	}
+	freeze, err := a.registry.Unfreeze(r.Context(), r.PathValue("id"), registry.UnfreezeAudit{
+		Actor:  req.Actor,
+		Reason: req.Reason,
+		Ref:    req.Ref,
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, freeze)
+}
+
+func (a *API) frozenState(w http.ResponseWriter, r *http.Request) {
+	if a.registry == nil {
+		writeError(w, errRegistryUnavailable)
+		return
+	}
+	state, err := a.registry.FrozenState(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, state)
+}
+
 // ─── 编解码与错误出口 ──────────────────────────────────────────
 
 func artifactView(a asset.Artifact) map[string]any {
@@ -608,6 +808,28 @@ func classify(err error) (int, string) {
 		return http.StatusInternalServerError, "audit_failed"
 	case errors.Is(err, errAuditUnavailable):
 		return http.StatusServiceUnavailable, "audit_unavailable"
+	case errors.Is(err, errRegistryUnavailable):
+		return http.StatusServiceUnavailable, "registry_unavailable"
+
+	// ── 定义聚合与冠军冻结（V3 M2 T4）──
+	case errors.Is(err, registry.ErrAggregateNotFound):
+		return http.StatusNotFound, "definition_not_found"
+	case errors.Is(err, registry.ErrDefinitionNotRegistered):
+		return http.StatusConflict, "definition_not_registered"
+	case errors.Is(err, registry.ErrDefinitionHashConflict):
+		return http.StatusConflict, "definition_hash_conflict"
+	case errors.Is(err, registry.ErrRecomputeMismatch):
+		return http.StatusServiceUnavailable, "definition_recompute_mismatch"
+	case errors.Is(err, registry.ErrFrozenSetMismatch):
+		return http.StatusConflict, "frozen_set_mismatch"
+	case errors.Is(err, registry.ErrAlreadyFrozen):
+		return http.StatusConflict, "already_frozen"
+	case errors.Is(err, registry.ErrNotFrozen):
+		return http.StatusConflict, "not_frozen"
+	case errors.Is(err, registry.ErrStrategyFrozen):
+		return http.StatusConflict, "strategy_frozen"
+	case errors.Is(err, registry.ErrUnfreezeAuditMissing):
+		return http.StatusBadRequest, "unfreeze_audit_missing"
 
 	case errors.Is(err, asset.ErrStrategyNotFound):
 		return http.StatusNotFound, "strategy_not_found"

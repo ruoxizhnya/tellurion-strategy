@@ -21,12 +21,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/ruoxizhnya/tellurion-kit/auth"
 	kithttp "github.com/ruoxizhnya/tellurion-kit/auth/httpadapter"
 
 	"tellurion-strategy/internal/asset"
 	"tellurion-strategy/internal/compilerclient"
 	"tellurion-strategy/internal/httpapi"
+	"tellurion-strategy/internal/registry"
 )
 
 func main() {
@@ -102,6 +104,7 @@ func run() error {
 		closeDB      func()
 		readiness    func(context.Context) error
 		promotionLog asset.PromotionLog
+		registryPool *pgxpool.Pool
 	)
 	if *dsn == "" {
 		store = asset.NewMemory()
@@ -122,6 +125,7 @@ func run() error {
 		closeDB = pg.Close
 		readiness = pg.Ready
 		promotionLog = pg
+		registryPool = pg.Pool()
 	}
 	if closeDB != nil {
 		defer closeDB()
@@ -170,6 +174,22 @@ func run() error {
 		return fmt.Errorf("register builtins: %w", err)
 	}
 	slog.Info("builtin strategies seeded", "count", registered, "seed_version", asset.FactorySeedVersion)
+
+	// V3 M2 T4：定义聚合登记读面 + 冠军冻结节（frozen_champions 归本仓）。
+	// 两种存储形态都装配；PG 腿复用同一连接池（DDL 已由 pg.Migrate 执行）。
+	registryStore := registry.Store(registry.NewMemory())
+	if registryPool != nil {
+		pgRegistry, err := registry.NewPG(registryPool)
+		if err != nil {
+			return err
+		}
+		registryStore = pgRegistry
+	}
+	defRegistry, err := registry.NewService(registryStore, svc)
+	if err != nil {
+		return err
+	}
+
 	// 三态装配：第 3 态（显式 loopback-published）用开放闸；第 1/2 态都走 kit
 	// 闸（有 secret ⇒ 全闸；无 secret ⇒ 受保护路由 503、读端点公开）。
 	authorizer := httpapi.NewAuthorizer(tokens)
@@ -180,6 +200,7 @@ func run() error {
 		httpapi.WithAuthorizer(authorizer),
 		httpapi.WithReadiness(readiness),
 		httpapi.WithPromotionLog(promotionLog),
+		httpapi.WithDefinitionRegistry(defRegistry),
 	)
 	if err != nil {
 		return err

@@ -183,6 +183,9 @@ func TestServedPolicyIsServiceOnly(t *testing.T) {
 		"POST /api/strategies/{id}/versions/{hash}/deprecate",
 		"POST /internal/strategies/{id}/artifacts",
 		"POST /internal/strategies/{id}/builds/{job_id}",
+		"POST /api/strategies/{id}/definitions",
+		"POST /api/strategy-definitions/{id}/freeze",
+		"POST /api/strategy-definitions/{id}/unfreeze",
 	}
 	if len(entries) != len(want) {
 		t.Fatalf("policy has %d entries, want %d: %v", len(entries), len(want), entries)

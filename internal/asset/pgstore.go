@@ -43,6 +43,10 @@ func OpenPG(ctx context.Context, dsn string) (*PG, error) {
 // Close 释放连接池。
 func (p *PG) Close() { p.pool.Close() }
 
+// Pool 暴露底层连接池（V3 M2 T4：定义聚合 / 冻结节存储与资产存储共用同一池、
+// 同一迁移机制，不建第二连接、不建第二本账）。
+func (p *PG) Pool() *pgxpool.Pool { return p.pool }
+
 // Migrate 按序执行 Migrations（幂等、只前滚）。服务启动时在监听前调用。
 func (p *PG) Migrate(ctx context.Context) error {
 	for i, stmt := range Migrations() {

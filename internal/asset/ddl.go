@@ -147,4 +147,55 @@ var migrationStatements = []string{
 		ADD COLUMN IF NOT EXISTS baseline_identity_hash CHAR(64) NOT NULL DEFAULT ''`,
 	`ALTER TABLE strategy.strategy_promotions
 		ADD COLUMN IF NOT EXISTS shadow_report_ref TEXT NOT NULL DEFAULT ''`,
+
+	// V3 M2 T4（2026-12-07，docs/design/v3-0-m2-implementation-design.md §3.5 / §6）：
+	// 策略定义聚合登记账（append-only、按 definition_hash 幂等）。表名与 V2 的
+	// strategy_definitions **刻意不同**：本表是 definition_hash（聚合身份）账，
+	// 不是 V2 参数包门禁那本账——两表互不引用、互不改写。
+	// protocol_ref / universe_ref / label_ref 三元组以 JSON 文本存 TEXT 列；
+	// definition_json 是密封后的 contracts strategy.StrategyDefinition。
+	`CREATE TABLE IF NOT EXISTS strategy.strategy_definition_aggregates (
+		definition_hash CHAR(64) PRIMARY KEY,
+		strategy_id     TEXT NOT NULL,
+		version_hash    TEXT NOT NULL,
+		artifact_hash   TEXT NOT NULL DEFAULT '',
+		config_hash     TEXT NOT NULL,
+		protocol_ref    TEXT NOT NULL,
+		universe_ref    TEXT NOT NULL,
+		label_ref       TEXT NOT NULL,
+		signal_refs     JSONB NOT NULL,
+		portfolio_ref   JSONB NOT NULL,
+		risk_policy_ref TEXT,
+		execution_ref   TEXT NOT NULL,
+		cost_model_ref  TEXT NOT NULL,
+		definition_json JSONB NOT NULL,
+		created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+	)`,
+	`CREATE INDEX IF NOT EXISTS strategy_definition_aggregates_strategy_idx
+		ON strategy.strategy_definition_aggregates (strategy_id, definition_hash)`,
+
+	// V3 M2 T4：冠军冻结节账（append-only + 解冻审计）。身份（set_hash /
+	// freeze_id）一律契约复算；解冻只允许写 unfrozen_* 四列（列白名单见
+	// internal/registry/pgstore.go 的 unfreezeWritableColumns）。部分唯一索引
+	// 保证同一策略同时最多一个活跃冻结节。
+	`CREATE TABLE IF NOT EXISTS strategy.frozen_champions (
+		freeze_id       CHAR(32) PRIMARY KEY,
+		strategy_id     TEXT NOT NULL,
+		definition_hash CHAR(64) NOT NULL,
+		artifact_hash   TEXT NOT NULL,
+		version_hash    TEXT NOT NULL,
+		protocol_ref    TEXT NOT NULL,
+		evidence_id     CHAR(32) NOT NULL,
+		evidence_hash   CHAR(64) NOT NULL,
+		review_refs     JSONB NOT NULL,
+		approved_by     TEXT NOT NULL,
+		approved_at     TIMESTAMPTZ NOT NULL,
+		set_hash        CHAR(64) NOT NULL,
+		unfrozen_at     TIMESTAMPTZ,
+		unfrozen_by     TEXT,
+		unfrozen_reason TEXT,
+		unfrozen_ref    TEXT
+	)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS frozen_champions_active_strategy_idx
+		ON strategy.frozen_champions (strategy_id) WHERE unfrozen_at IS NULL`,
 }
