@@ -1,7 +1,7 @@
 ---
 status: active
 last-verified: 2026-12-08
-verified-by: V3 M3c T12——新增生命周期迁移链路（唯一写入口是 HTTP handler，无定时器 / 无自动迁移；历史性校验 + advisory lock + append-only INSERT；冻结点只读）。此前：I-V25.P6 影子门禁接入 promote 主链路——替换线上基线先过 `guardBaselineReplacement`（写 active 之前，409 分码拒绝、审计不落行），放行后审计落 `baseline_identity_hash` / `shadow_report_ref`；失败模式表补三行。此前：2026-11-11 文档对齐审计——contracts pin 记 `v0.9.0`（`version_hash` 域标签自 `v0.5.0` 起收编，值不变）；主链路与编译支线复核无变化
+verified-by: V3 M4 T2——新增模型账链路（制品 / 校准 / 回退策略 / 服务配置四表 append-only；再训练 / 回退 / 退役复用 `lifecycle_transitions`，制品身份只进 `evidence_refs` 坐标，无后台自动迁移）。此前：V3 M3c T12——新增生命周期迁移链路（唯一写入口是 HTTP handler，无定时器 / 无自动迁移；历史性校验 + advisory lock + append-only INSERT；冻结点只读）。此前：I-V25.P6 影子门禁接入 promote 主链路——替换线上基线先过 `guardBaselineReplacement`（写 active 之前，409 分码拒绝、审计不落行），放行后审计落 `baseline_identity_hash` / `shadow_report_ref`；失败模式表补三行。此前：2026-11-11 文档对齐审计——contracts pin 记 `v0.9.0`（`version_hash` 域标签自 `v0.5.0` 起收编，值不变）；主链路与编译支线复核无变化
 ---
 
 # Dataflow — tellurion-strategy
@@ -83,9 +83,28 @@ verified-by: V3 M3c T12——新增生命周期迁移链路（唯一写入口是
    （`from` == 由最新迁移行派生的当前态；`rollback_to` 在历史上出现过；`retired`/`superseded` 的 `freeze_id` 存在，
    退役还要求同 `definition_hash`——只读 `strategy.frozen_champions`）→ 事务内 `pg_advisory_xact_lock(definition_hash)`
    复核当前态 → INSERT `strategy.lifecycle_transitions`（append-only）。
-   **没有定时器、没有触发评估、启动期不写行**（守卫测试 `TestLifecycleAppendOnlyReachableFromHTTP` 钉住 `Append` 只有一个调用点）；
+   **没有定时器、没有触发评估、启动期不写行**（守卫测试 `TestLifecycleAppendOnlyReachableFromHTTP` 钉住 `Append` 只有两处入口：
+   本 handler，以及 V3 M4 T2 起的模型再训练 / 回退 / 退役动词——后者是库 API，没有任何生产调用点，
+   由 `internal/model` 的 `TestModelLifecycleVerbsAreNotAutoInvoked` 钉住）；
    触发评估归 orchestration（T13），运行时证据归 core（`run.run_evidence`，D-7：本表才是唯一权威）。
    读面 `GET /api/strategy-lifecycle/{definition_hash}` 由历史派生当前态（不物化），终态后历史与冻结点全量可读。
+10. 模型账（V3 M4 T2，2026-12-08）：`internal/model.Service` 是四张账的唯一写者，**没有 HTTP 端点**
+   （本单只落存储与生命周期复用；端点随消费方到位再立单）。
+   - `RegisterArtifact` → contracts `model.ModelArtifactRef.Validate`（族类五值 / 坐标 / 格式禁 `plugin` / `artifact_hash` 复算）
+     → INSERT `strategy.model_artifacts`（`(definition_hash, artifact_hash)` 与 `artifact_id` 双唯一，重登即拒）。
+     制品**只追加**：新版本是新行，旧行不覆盖（再训练的第二半见下）。
+   - `RegisterCalibration` → `CalibrationRecord.Validate` → 被校准制品必须已登记 → INSERT `strategy.model_calibrations`。
+   - `RegisterFallbackPolicy` → `FallbackPolicy.Validate`（三个 `on_*` 闭集，空值即拒）→ INSERT `strategy.model_fallback_policies`。
+   - `RegisterServing` → `ServingConfig.Validate` → 制品 / 校准必须已登记 → 坐标 `model-fallback://<policy_id>/<content_hash>`
+     必须与已登记策略逐字对齐 → INSERT `strategy.model_serving_configs`。
+   - `Retrain` / `Rollback` / `Retire` **写的是 `strategy.lifecycle_transitions`**（`internal/lifecycle.Service.Append`，
+     边表 / 当前态 / 冻结点归属由它裁决）：再训练＝新 `definition_hash` 下的新制品行 + 对旧定义发 `superseded` 边；
+     回退＝目标历史制品必须已登记 + `rollback_to` 指向历史非终态 + 边必须在边表里（`suspended → active` 跳级拒）；
+     退役＝`retired` 终态 + 本定义制品坐标。三者的迁移行 `evidence_refs` 必须携带
+     `model-artifact://<definition_hash>/<artifact_hash>` 坐标（本包 `ArtifactCoordinate`）——制品身份**不升成主键列、
+     不建第二张状态表**（设计 §4.0 第 1 条）。
+   - **没有任何后台循环**：三个动词在本仓零生产调用点，改状态只能由人类显式请求（守卫测试
+     `TestModelLifecycleVerbsAreNotAutoInvoked` + `internal/lifecycle` 的同名守卫）。
 
 ## 3. 失败模式（每一处 fail-closed 都要能指名）
 
@@ -115,6 +134,10 @@ verified-by: V3 M3c T12——新增生命周期迁移链路（唯一写入口是
 3. `promote` / `deprecate` 不改历史 artifact 字节行。
 4. 停机后，已缓存 artifact 的回测结果与在线时逐位一致。
 5. `resolve` 返回的 `artifact_hash` 与 `artifact` 端点 `X-Artifact-Hash` 恒等。
+6. 模型制品 / 校准 / 回退策略 / 服务配置**只追加**：同身份重登被主键拒，历史行不被覆盖（`TestModelArtifactAppendOnly`）。
+7. 模型生命周期没有第二套状态机：再训练 / 回退 / 退役只落 `strategy.lifecycle_transitions`，
+   制品身份只以 `evidence_refs` 坐标出现（`TestRetrainAndRollbackUseLifecycleEdges`）。
+8. 回退不得跳级：`suspended → active` 被拒（契约边表 + 本包 fail-fast，`ErrIllegalEdge`）。
 
 ## 5. 与契约文档的关系
 

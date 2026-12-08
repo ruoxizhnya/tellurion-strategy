@@ -1,14 +1,15 @@
 ---
 status: active
 last-verified: 2026-12-08
-verified-by: V3 M3c T12——新增 `strategy.lifecycle_transitions`（退役生命周期迁移账，append-only、`transition_id` 主键、`(definition_hash, decided_at DESC)` 索引；当前态由最新行派生不物化）；一条数组末尾的可重入新建语句 + 一条索引，已落地语句一字未改。此前：2026-12-07 V3 M2 T4 两张账表
+verified-by: V3 M4 T2——新增四张 append-only 模型账表（`strategy.model_artifacts` / `model_calibrations` / `model_fallback_policies` / `model_serving_configs`）+ 三条索引；模型生命周期**不建第二套状态机**（复用 `strategy.lifecycle_transitions`，制品身份只进迁移行的 `evidence_refs` 坐标）。此前：2026-12-08 V3 M3c T12——新增 `strategy.lifecycle_transitions`（退役生命周期迁移账，append-only、`transition_id` 主键、`(definition_hash, decided_at DESC)` 索引；当前态由最新行派生不物化）；一条数组末尾的可重入新建语句 + 一条索引，已落地语句一字未改。此前：2026-12-07 V3 M2 T4 两张账表
 ---
 
 # DB Schema — tellurion-strategy
 
 > **所有权声明**：本仓**拥有 `strategy` schema 的 DDL**：策略定义、版本、artifact 元数据、字节码、编译作业、promote 审计、
 > V3 M2 T4 的定义聚合登记账与冠军冻结节账（`strategy_definition_aggregates` / `frozen_champions`）、
-> V3 M3c T12 的退役生命周期迁移账（`lifecycle_transitions`）。是这九张表的唯一写者。
+> V3 M3c T12 的退役生命周期迁移账（`lifecycle_transitions`）、
+> V3 M4 T2 的四张模型账（`model_artifacts` / `model_calibrations` / `model_fallback_policies` / `model_serving_configs`）。是这十三张表的唯一写者。
 > 上级依据：`tellurion:docs/design/qt-decoupling/data-service-contract-and-ownership.md` §1 —— **DDL 只有一个 owner**，同一个 PG 实例、每服务一个 schema，将来拆库是"按 schema 搬走"而不是重写。
 > 本文件是本仓表结构的**唯一真相源**：代码里的建表语句与它不一致时，**改代码**；要改表结构，先改本文件（结构级变更还要立 ADR）。
 
@@ -25,6 +26,10 @@ verified-by: V3 M3c T12——新增 `strategy.lifecycle_transitions`（退役生
 | `strategy.strategy_definition_aggregates` | V3 M2 T4 定义聚合登记账（append-only、按 `definition_hash` 幂等）：`definition_hash` PK / 坐标列（`strategy_id` / `version_hash` / `artifact_hash` / `config_hash` / `protocol_ref` / `universe_ref` / `label_ref` / `signal_refs` JSONB / `portfolio_ref` JSONB / `risk_policy_ref` / `execution_ref` / `cost_model_ref`）/ **`definition_json` JSONB**（密封后的 contracts `strategy.StrategyDefinition`）/ `created_at`；索引 `(strategy_id, definition_hash)` | 新建（2026-12-07，V3 M2 T4）。表名与 V2 的 `strategy_definitions` **刻意不同**：本表是 definition_hash（聚合身份）账，不是 V2 参数包门禁那本账——两表互不引用、互不改写。写者 `internal/registry.PG` |
 | `strategy.frozen_champions` | V3 M2 T4 冠军冻结节（append-only + 解冻审计）：`freeze_id` CHAR(32) PK / `strategy_id` / `definition_hash` / `artifact_hash` / `version_hash` / `protocol_ref` / `evidence_id` / `evidence_hash` / `review_refs` JSONB / `approved_by` / `approved_at` / **`set_hash`** / `unfrozen_at` / `unfrozen_by` / `unfrozen_reason` / `unfrozen_ref`；部分唯一索引 `(strategy_id) WHERE unfrozen_at IS NULL`（同一策略同时最多一个活跃冻结节） | 新建（2026-12-07，V3 M2 T4；存储 owner 归 strategy，设计 §6）。身份（`set_hash` / `freeze_id`）一律 contracts `frozen` 复算，不自报。写者 `internal/registry.PG` |
 | `strategy.lifecycle_transitions` | V3 M3c T12 退役生命周期迁移账（append-only）：`transition_id` TEXT PK / `definition_hash` / `from_state` / `to_state` / `reason` / `evidence_refs` JSONB / `actor` / `approver` / `rollback_to` / `freeze_id` / `decided_at`（TEXT，契约的 UTC 秒级 `Z` 字符串）/ `transition_hash` / `created_at`；索引 `(definition_hash, decided_at DESC)` | 新建（2026-12-08，V3 M3c T12；D-6 裁决八态状态机归 strategy）。**列与 contracts `lifecycle.Transition` 的 json 字段一一对应**（`from` / `to` 是 SQL 关键字，列名加 `_state` 后缀）；**当前态不物化**，由最新行派生（`ORDER BY decided_at DESC, transition_id DESC`），无任何行时为隐式 `active`。写者 `internal/lifecycle.PG`；**本包不写** `frozen_champions`，只按 `freeze_id` 只读关联 |
+| `strategy.model_artifacts` | V3 M4 T2 模型制品账（append-only）：`(definition_hash, artifact_hash)` PK / `artifact_id`（CHAR(32)，UNIQUE）/ `model_family`（五值 CHECK）/ `code_ref` / `weights_ref` / `format` / `train_data_ref` / `trained_at`（TEXT，契约的 UTC 秒级 `Z` 字符串）/ `extension` JSONB / `created_at`；索引 `(artifact_hash)` | 新建（2026-12-08，V3 M4 T2；设计 §5.1 / §7 / D-2）。`definition_hash` 与 `artifact_hash` **语义分离**（前者是被绑定的策略定义身份、后者是制品内容身份）；**不设 `definition_hash` 外键**——制品可以先于定义登记落行；**没有状态列**：再训练 / 回退 / 退役复用 `lifecycle_transitions`。写者 `internal/model.PG` |
+| `strategy.model_calibrations` | V3 M4 T2 校准账（append-only）：`calibration_id` CHAR(32) PK / `artifact_hash` / `method`（`platt`/`isotonic`/`none` CHECK）/ `params` JSONB / `calibration_hash` / `created_at`；索引 `(artifact_hash)` | 新建（2026-12-08，设计 §5.2）。`calibration_hash` 一律 contracts `model.CalibrationRecord.ComputeCalibrationHash` 复算；`params` 是确定性字符串键值表（键只允许 `[a-z0-9_]`） |
+| `strategy.model_fallback_policies` | V3 M4 T2 回退策略账（append-only）：`policy_id` CHAR(32) PK / `on_unavailable` / `on_drift` / `on_retrain_fail` / `content_hash` / `created_at` | 新建（2026-12-08，设计 §5.5）。三个 `on_*` 的闭集（`baseline` / `reject` / `last_known_good:<64hex>`）**不在 DDL 里复制**——闭集判定归 contracts `model.FallbackPolicy.Validate`（避免第二份词表）；「不得静默保持当前输出」由那道 `Validate` 拒空值 |
+| `strategy.model_serving_configs` | V3 M4 T2 服务配置账（append-only）：`serving_id` CHAR(64) PK / `artifact_hash` / `calibration_id` / `fallback_policy_ref`（`model-fallback://<policy_id>/<content_hash>`）/ `determinism_seed` BIGINT / `created_at`；索引 `(artifact_hash)` | 新建（2026-12-08，设计 §5.3）。`serving_id` 由 contracts `ComputeServingID` 派生；`determinism_seed` 必填（`0` 也是合法显式 seed，「无 seed 不得上线」由形状承担）；坐标里的 hash 必须等于已登记策略的 `content_hash`（服务层校验，`ErrFallbackPolicyMismatch`） |
 | `quant.external_signals` | 外部模型信号注入（`content_hash` 幂等去重，`SignalStrategy` 按 `as_of` 拉取） | **不属本仓** · owner = **core strategy-runtime 模块**（与 H5 裁决的 `quant.strategy_state` 同源，SPEC-R-02）；DDL 在 `tellurion:pkg/storage/postgres.go`（Migration 048），写者 `tellurion:pkg/strategy/signal_store.go` |
 约束：
 - `strategy_definitions`：`(active_version_hash IS NULL) = (active_artifact_hash IS NULL)` 是建表语句里的旧约束，
@@ -70,6 +75,20 @@ verified-by: V3 M3c T12——新增 `strategy.lifecycle_transitions`（退役生
   「最新行派生的当前态仍等于 `from`」后落行（并发也不会 fork）。
   `decided_at` 是 TEXT 而不是 TIMESTAMPTZ：契约要求逐字保存 UTC 秒级 `Z` 字符串，字典序即时间序。
   **终态后旧行与旧冻结点永久可读**（读面不删不滤）。
+- 模型四账（V3 M4 T2，2026-12-08）：四张表都**只追加**，没有 UPDATE / DELETE 路径
+  （store 接口不给改写动词，守卫测试 `TestModelStoreHasNoUpdateOrDelete` 用反射钉住；
+  另有源码扫描 `TestModelPackageHasNoDestructiveWrite` 拦「实现里顺手删 / 顺手覆盖」）。
+  除了主键拒绝重写同一身份，另有三条服务层引用校验：
+  `model_calibrations` 的 `artifact_hash` 必须已登记（`ErrArtifactUnknown`）、
+  `model_serving_configs` 的 `artifact_hash` / `calibration_id` 必须已登记
+  （`ErrArtifactUnknown` / `ErrCalibrationUnknown`）、`fallback_policy_ref` 的 `policy_id`
+  必须已登记且坐标里的 hash 必须等于该行的 `content_hash`（`ErrFallbackPolicyUnknown` /
+  `ErrFallbackPolicyMismatch`）。读面**必须复算**：制品 / 校准 / 回退策略 / 服务配置读回都走
+  contracts `Validate`，存储行与自身指纹不符即 `ErrArtifactInvalid` / `ErrCalibrationInvalid` /
+  `ErrFallbackPolicyInvalid` / `ErrServingInvalid`。
+  **再训练 / 回退 / 退役不在这些表里**：复用 `strategy.lifecycle_transitions`（八态、append-only），
+  制品身份只进迁移行的 `evidence_refs` 坐标 `model-artifact://<definition_hash>/<artifact_hash>`
+  （`internal/model.ArtifactCoordinate`），**没有状态列、没有第二张状态表**（设计 §4.0 第 1 条 / D-4）。
 - `version_hash` 由**源码 canonical 化后 sha256**派生，内容改必须改 hash。
   输入六项与域标签由 contracts `v0.5.0` 起提供（`StrategyVersionInput` / `DomainStrategyVersionHash`，G5 ③ 收编；现 pin `v0.9.0`），
   本仓不再定义第二份；域字符串逐字节未变，**历史 `version_hash` 全部仍然有效**。
@@ -147,6 +166,10 @@ QT-20 的 run 级参数投递。本仓登记 14 条 `carrier=builtin` 是**可�
 - **2026-12-08（V3 M3c T12）**：数组末尾追加 `CREATE TABLE IF NOT EXISTS strategy.lifecycle_transitions`
   + `CREATE INDEX IF NOT EXISTS lifecycle_transitions_definition_idx`；已落地语句一字未改，空库 / 既有库都可重入
   （`TestPGMigrationsAreReplayable` 连跑两次指纹不变）。
+- **2026-12-08（V3 M4 T2）**：数组末尾追加四条 `CREATE TABLE IF NOT EXISTS`（`strategy.model_artifacts` /
+  `model_calibrations` / `model_fallback_policies` / `model_serving_configs`）+ 三条
+  `CREATE INDEX IF NOT EXISTS`（`model_artifacts_artifact_idx` / `model_calibrations_artifact_idx` /
+  `model_serving_configs_artifact_idx`）；已落地语句一字未改，空库 / 既有库都可重入。
 - 每条必须可重入（`IF NOT EXISTS` / `IF EXISTS`），且能在空库上一次跑完。
 - 跨 schema 取数只走**只读视图或 API**；出现 `join` 别人的表就是边界腐化的第一信号。
 - 结构变更的同步义务：本文件 + `docs/ARCHITECTURE.md` 的「数据归属」节必须同一次提交里更新。

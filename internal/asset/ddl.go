@@ -224,4 +224,77 @@ var migrationStatements = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS lifecycle_transitions_definition_idx
 		ON strategy.lifecycle_transitions (definition_hash, decided_at DESC)`,
+
+	// V3 M4 T2（2026-12-08，docs/design/v3-0-m4-implementation-design.md §5 / §7 / §8.1；
+	// D-2 / D-4 裁决：形状在 contracts `model`，存储与生命周期复用落本仓）：
+	// 模型制品 / 校准 / 回退策略 / 服务配置四张账，全部 **append-only**。
+	//
+	//   - 制品主键 `(definition_hash, artifact_hash)`：`definition_hash` 是被绑定的策略
+	//     定义身份、`artifact_hash` 是制品内容身份，两者**语义分离、不许混同**（§4.0 第 1 条）；
+	//   - 生命周期**不建第二套状态机**：再训练 / 回退 / 退役复用
+	//     `strategy.lifecycle_transitions`，`artifact_hash` 写进迁移行的 `evidence_refs`
+	//     坐标（`model-artifact://<definition_hash>/<artifact_hash>`），本组表**没有**
+	//     状态列、也没有主键迁移列；
+	//   - append-only 在 DDL 层同样没有 REVOKE UPDATE/DELETE（单角色部署下无效）：
+	//     兜底是 store 接口不给 UPDATE / DELETE（守卫测试钉住）+ 主键拒绝重写同一身份。
+	//
+	// 制品不设 `definition_hash` 外键：定义聚合账（V3 M2 T4）与生命周期账同样不设——
+	// 制品可能在定义登记之前先落（训练产物先于定义登记），加外键只会把「先有字节后有定义」
+	// 的合法顺序变成硬耦合。
+	`CREATE TABLE IF NOT EXISTS strategy.model_artifacts (
+		definition_hash CHAR(64) NOT NULL,
+		artifact_hash   CHAR(64) NOT NULL,
+		artifact_id     CHAR(32) NOT NULL,
+		model_family    TEXT NOT NULL CHECK (model_family IN ('gbdt','dl','generative_feature','router','distilled')),
+		code_ref        TEXT NOT NULL CHECK (code_ref <> ''),
+		weights_ref     TEXT NOT NULL CHECK (weights_ref <> ''),
+		format          TEXT NOT NULL CHECK (format <> ''),
+		train_data_ref  TEXT NOT NULL CHECK (train_data_ref <> ''),
+		trained_at      TEXT NOT NULL CHECK (trained_at <> ''),
+		extension       JSONB NOT NULL DEFAULT '{}'::jsonb,
+		created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+		PRIMARY KEY (definition_hash, artifact_hash),
+		UNIQUE (artifact_id)
+	)`,
+	`CREATE INDEX IF NOT EXISTS model_artifacts_artifact_idx
+		ON strategy.model_artifacts (artifact_hash)`,
+
+	// 校准引用被校准制品的 `artifact_hash`（内容身份，跨定义唯一寻址由索引服务）。
+	// `calibration_hash` 由 contracts `model.CalibrationRecord.ComputeCalibrationHash` 复算，
+	// 本仓不自报。
+	`CREATE TABLE IF NOT EXISTS strategy.model_calibrations (
+		calibration_id   CHAR(32) NOT NULL PRIMARY KEY,
+		artifact_hash    CHAR(64) NOT NULL,
+		method           TEXT NOT NULL CHECK (method IN ('platt','isotonic','none')),
+		params           JSONB NOT NULL DEFAULT '{}'::jsonb,
+		calibration_hash CHAR(64) NOT NULL,
+		created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+	)`,
+	`CREATE INDEX IF NOT EXISTS model_calibrations_artifact_idx
+		ON strategy.model_calibrations (artifact_hash)`,
+
+	// 回退策略：三个触发点的去向是**闭集字符串**（`baseline` / `reject` /
+	// `last_known_good:<64hex>`），闭集判定归 contracts `model.FallbackPolicy.Validate`
+	// （DDL 不复制那张词表，避免第二份真相）。
+	`CREATE TABLE IF NOT EXISTS strategy.model_fallback_policies (
+		policy_id       CHAR(32) NOT NULL PRIMARY KEY,
+		on_unavailable  TEXT NOT NULL,
+		on_drift        TEXT NOT NULL,
+		on_retrain_fail TEXT NOT NULL,
+		content_hash    CHAR(64) NOT NULL,
+		created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+	)`,
+
+	// 服务配置 = 制品 + 校准 + 回退策略坐标 + 确定性 seed。`determinism_seed` 的
+	// 「必填」由形状承担（int64，0 也是合法显式 seed），存量上只记 BIGINT。
+	`CREATE TABLE IF NOT EXISTS strategy.model_serving_configs (
+		serving_id          CHAR(64) NOT NULL PRIMARY KEY,
+		artifact_hash       CHAR(64) NOT NULL,
+		calibration_id      CHAR(32) NOT NULL,
+		fallback_policy_ref TEXT NOT NULL CHECK (fallback_policy_ref <> ''),
+		determinism_seed    BIGINT NOT NULL,
+		created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+	)`,
+	`CREATE INDEX IF NOT EXISTS model_serving_configs_artifact_idx
+		ON strategy.model_serving_configs (artifact_hash)`,
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -69,15 +70,22 @@ func reflectTypeOfStore() reflect.Type { return reflect.TypeOf((*Store)(nil)).El
 func reflectTypeOfService() reflect.Type { return reflect.TypeOf(&Service{}) }
 
 // TestLifecycleAppendOnlyReachableFromHTTP 用 AST 扫描全仓**非测试**源码：
-// 方法 `Append` 的调用点只允许出现在 `internal/httpapi/api.go`（唯一写路由的 handler）。
+// 方法 `Append` 的调用点只允许出现在两个**人类显式请求**的入口：
+//
+//   - `internal/httpapi/api.go`（唯一写路由的 handler）；
+//   - `internal/model/model.go`（V3 M4 T2 起模型的再训练 / 回退 / 退役复用本账，
+//     D-4 裁决「不建第二套状态机」；那三个动词是库 API，没有任何后台循环 /
+//     启动期写行——本包 `TestLifecycleNoAutoMigrationLoop` 与 model 包的
+//     `TestModelLifecycleVerbsAreNotAutoInvoked` 分别钉住两侧）。
 //
 // 它拦的是「把迁移写成自动的」：在 store 构造、`Current`、启动装配里顺手调一次
 // `Append`，这条用例立刻红（设计 §8.3「没有自动边」/ T12 非目标「不做自动休眠」）。
 func TestLifecycleAppendOnlyReachableFromHTTP(t *testing.T) {
 	root := filepath.Join("..", "..")
-	const allowed = "internal/httpapi/api.go"
+	allowed := []string{"internal/httpapi/api.go", "internal/model/model.go"}
 	var (
 		callSites []string
+		seen      = make(map[string]bool)
 		fset      = token.NewFileSet()
 	)
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -112,15 +120,21 @@ func TestLifecycleAppendOnlyReachableFromHTTP(t *testing.T) {
 			if !ok || sel.Sel.Name != "Append" {
 				return true
 			}
-			callSites = append(callSites, rel)
+			// 按**文件**去重：一个允许的入口文件里可以有多处 `Append`（例如 model 包的
+			// 再训练 / 回退 / 退役三个动词），但新出现一个文件就是红。
+			if !seen[rel] {
+				seen[rel] = true
+				callSites = append(callSites, rel)
+			}
 			return true
 		})
 		return nil
 	})
 	require.NoError(t, err)
 
-	require.Equal(t, []string{allowed}, callSites,
-		"lifecycle Append must be reachable only from the HTTP write handler; "+
+	sort.Strings(callSites)
+	require.Equal(t, allowed, callSites,
+		"lifecycle Append must be reachable only from the HTTP write handler and the model lifecycle verbs; "+
 			"any other call site means the ledger can migrate without a human request")
 }
 
