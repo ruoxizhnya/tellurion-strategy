@@ -102,7 +102,20 @@ completed-2026-11-13: `STRATEGY-CI-GATES` ✅（提交见 `git log --grep STRATE
   - 因此本单**保持 ⏸**，剩余工作是「P4 阶段单调」与「等 V1 验收证据 / P2 判定口径」，不是「等参数包存在才开工」。
 - **最近复核（2026-12-01）**：设计原文判读 + 不可判分支落地；`E-V43-1/E-V43-2` 在本仓仍**不可判定**，不得声称通过。
 
-## 二、跨仓指针（不在本仓，勿双写）
+## 二、V3.0 M3c 施工单（2026-12-08，已授权）
+
+> 来源：`tellurion-docs:docs/design/v3-0-m3-implementation-design.md` §4.3 / §7 / §8.3 / §9.3 T12；用户 2026-12-08 授权 M3（D-6 退役账归本仓）。只在本仓建生命周期账，不建第二本证据账。
+
+### STRAT-V3-M3C-LIFECYCLE · 策略退役八态生命周期账 + 读面 + 冻结节互引 [P0] ⬜
+
+- **① 目标**：新增 append-only `strategy.lifecycle_transitions` 与纯转移校验、只读读面；当前态由最新迁移行派生（不物化）；与 M2 `strategy.frozen_champions` 互引（设计 §4.3、§8.3）。
+- **② 上下文**：M2 T4 已落 `strategy.frozen_champions`（`internal/asset/ddl.go:181`，`freeze_id` / `definition_hash` / 解冻四列）；DDL 唯一入口 `internal/asset/ddl.go`；迁移历史与解冻审计已有先例（`internal/registry/pgstore.go`）；纯转移模式参照 core `pkg/state/transition.go`（纯函数 + 显式边表 + 缺边拒绝）。
+- **③ 要求**：① DDL：`strategy.lifecycle_transitions`（`transition_id` 主键，`definition_hash` 索引，append-only，含 `from/to/reason/evidence_refs/actor/approver/rollback_to/freeze_id/decided_at/transition_hash`）；② 纯转移校验：只允许设计 §8.3 边、`from` 必须等于该定义最新行派生态、`agent:` 身份不得作 approver、`retired/superseded` 为终态无出边；③ 读面：按 `definition_hash` 取当前态与历史；④ 与 `frozen_champions` 互引：退役 / 取代必须带 `freeze_id`，终态后旧证据、旧冻结节、旧迁移行永久可读；⑤ 无自动迁移链路（只有人类 API 触发）。
+- **④ 约束与非目标**：不做自动休眠 / 降权 / 退役；不删迁移行、不改历史行；不写 `run.run_evidence`（唯一权威是本表，D-7）；不改 `frozen_champions` 既有列语义；不复制 core 状态机实现。
+- **⑤ 验收**：`go build ./...` / `go vet ./...` / `gofmt -l .` 空 / `go test ./... -count=1 -p 1` 全绿；真库腿（仓内 PG 套件，带 DSN）实跑迁移幂等与 append-only；`TestLifecycleTransitionsAppendOnly`、`TestRetiredKeepsOldEvidenceReadable`、`TestLifecycleRejectsIllegalEdge`。破坏验证 3 条（自动休眠 / 删除旧行 / 退役删证据），独立 worktree 真做。
+- **⑥ 边界**：生命周期账与读面在本仓；触发评估与事件归 orchestration；运行时证据归 core；契约形状 pin 待 `CT-V3-M3-LIFECYCLE-SHAPES` 发 tag 后升级。
+
+## 三、跨仓指针（不在本仓，勿双写）
 
 | 事项 | 去哪 |
 |---|---|
