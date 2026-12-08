@@ -106,7 +106,7 @@ completed-2026-11-13: `STRATEGY-CI-GATES` ✅（提交见 `git log --grep STRATE
 
 > 来源：`tellurion-docs:docs/design/v3-0-m3-implementation-design.md` §4.3 / §7 / §8.3 / §9.3 T12；用户 2026-12-08 授权 M3（D-6 退役账归本仓）。只在本仓建生命周期账，不建第二本证据账。
 
-### STRAT-V3-M3C-LIFECYCLE · 策略退役八态生命周期账 + 读面 + 冻结节互引 [P0] ⬜
+### STRAT-V3-M3C-LIFECYCLE · 策略退役八态生命周期账 + 读面 + 冻结节互引 [P0] ✅（2026-12-08）
 
 - **① 目标**：新增 append-only `strategy.lifecycle_transitions` 与纯转移校验、只读读面；当前态由最新迁移行派生（不物化）；与 M2 `strategy.frozen_champions` 互引（设计 §4.3、§8.3）。
 - **② 上下文**：M2 T4 已落 `strategy.frozen_champions`（`internal/asset/ddl.go:181`，`freeze_id` / `definition_hash` / 解冻四列）；DDL 唯一入口 `internal/asset/ddl.go`；迁移历史与解冻审计已有先例（`internal/registry/pgstore.go`）；纯转移模式参照 core `pkg/state/transition.go`（纯函数 + 显式边表 + 缺边拒绝）。
@@ -114,6 +114,23 @@ completed-2026-11-13: `STRATEGY-CI-GATES` ✅（提交见 `git log --grep STRATE
 - **④ 约束与非目标**：不做自动休眠 / 降权 / 退役；不删迁移行、不改历史行；不写 `run.run_evidence`（唯一权威是本表，D-7）；不改 `frozen_champions` 既有列语义；不复制 core 状态机实现。
 - **⑤ 验收**：`go build ./...` / `go vet ./...` / `gofmt -l .` 空 / `go test ./... -count=1 -p 1` 全绿；真库腿（仓内 PG 套件，带 DSN）实跑迁移幂等与 append-only；`TestLifecycleTransitionsAppendOnly`、`TestRetiredKeepsOldEvidenceReadable`、`TestLifecycleRejectsIllegalEdge`。破坏验证 3 条（自动休眠 / 删除旧行 / 退役删证据），独立 worktree 真做。
 - **⑥ 边界**：生命周期账与读面在本仓；触发评估与事件归 orchestration；运行时证据归 core；契约形状 pin 待 `CT-V3-M3-LIFECYCLE-SHAPES` 发 tag 后升级。
+
+**交付（2026-12-08，T12 完成）**
+
+- **契约 pin**：`tellurion-contracts` `v0.28.0` → **`v0.31.0`**（`lifecycle` 包：8 态 / 18 条边 / `Transition` 12 字段 / 严格 `ParseTransition`）。`replace` 与 `go.work` 均无。
+- **DDL**：`internal/asset/ddl.go` 数组末尾追加 `CREATE TABLE IF NOT EXISTS strategy.lifecycle_transitions`（13 列，逐一对齐契约 json 字段；`from`/`to` 是 SQL 关键字故列名 `from_state`/`to_state`）+ `lifecycle_transitions_definition_idx (definition_hash, decided_at DESC)`。既有语句一字未改。
+- **代码**：新增 `internal/lifecycle/`（`Store` 端口 `Latest` / `AppendIfCurrent` / `History` / `TransitionExists` / `Freezes`；`Memory` 与 `PG` 两实现；`Service` 做契约 `Validate` + 历史性校验 + 读面 `Snapshot`）；`internal/httpapi` 新增两条端点（`GET /api/strategy-lifecycle/{definition_hash}` 公开读、`POST /api/strategy-lifecycle/{definition_hash}/transitions` service-only 写）与 7 个领域码；`cmd/assetservice` 装配（有 PG 池走 PG，否则内存）。
+- **验收证据**（本地 PG 16.15，库 `tellurion_strategy_m3c_test`，**非部署库**）：`go build ./...` / `go vet ./...` 通过，`gofmt -l .` 无输出；`go test ./... -count=1 -p 1` 全绿（带 DSN），覆盖率 **78.0%**（地板 72%）。真库腿实跑：`TestLifecycleTransitionsAppendOnly` / `TestRetiredKeepsOldEvidenceReadable` / `TestLifecycleRejectsIllegalEdge` 全 PASS；迁移幂等由 `internal/asset` 的 `TestPGMigrationsAreReplayable` 覆盖（新表进指纹，连跑两次不变）。
+- **破坏验证 3 条（独立 worktree，已还原）**：① `Current` 里自动 `Append` ⇒ `TestLifecycleAppendOnlyReachableFromHTTP` 红；② 给 store 加 `Delete` 并被终态路径调用 ⇒ `TestLifecycleStoreHasNoUpdateOrDelete` 红；③ 退役跳过 `frozen_champions` 存在性校验 ⇒ `TestLifecycleRejectsIllegalEdge`（退役冻结点属于别的定义）与 `TestAppendRejectsHistoricalViolations` 红。
+- **偏差 / 澄清**：
+  1. **端点前缀**用 `/api/strategy-lifecycle/...` 而非 `.../strategy-definitions/lifecycle/...`——后者与既有 `{id}/frozen-state` 在 Go 1.22 mux 里对 `/api/strategy-definitions/lifecycle/frozen-state` 判不出更具体者，注册期 panic。
+  2. **隐式 `active`**：某定义还没有任何迁移行时 `Current` 回答 `active` + `derived_from=bootstrap`（设计留白）；首条迁移的 `from` 必须是 `active`。
+  3. **`superseded` 的冻结点归属**：只校验 `freeze_id` 存在，不校验 `definition_hash`（后继定义的 hash 由 `evidence_refs` 的 `strategy-definition://` 坐标携带，v1 不加字段）；`retired` 则必须同定义。
+  4. **append-only 兜底**：单角色部署下 `REVOKE UPDATE/DELETE` 无意义，改为「接口不给 Update/Delete（反射守卫）+ 主键拒绝重放 + `AppendIfCurrent` 事务内 advisory lock 复核当前态」。
+  5. **CI 加 `-p 1`**：库侧用例共享同一 `strategy` schema，跨包并行会互相污染（T12 实测：`internal/registry` 夹具清 `frozen_champions` 时并行跑的 `internal/lifecycle` 读到空表 → 假红）。`go test` 两步都加 `-p 1`，与 tellurion-agent 同口径。
+  6. `ErrTerminalState`（409）是**防线二**：正常情况契约边表先以 400 拒掉终态出边，该分支只在契约未来加出边时生效。
+- **未做**：不写 `run.run_evidence`（D-7）、不写 `risk.*`、不做触发评估（orchestration T13）、不写 `frozen_champions`。
+
 
 ## 三、跨仓指针（不在本仓，勿双写）
 

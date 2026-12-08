@@ -52,10 +52,17 @@ internal/
                      / cache.go（L1 内存 LRU + L2 磁盘内容寻址 + latest TTL）
                      / builtin.go（14 个内置策略的 carrier=builtin 同步登记）
                      / elf.go（carrier=so 的导出符号表校验：entry 必须是已定义 GLOBAL/WEAK 符号）
-  httpapi/           传输层：标准库 http.ServeMux，13 个业务端点（5 条公开读 + 8 条受保护写：
-                     5 条资产写 create / source / build / validate / deprecate + `/promote` + 2 条 `/internal/*`）
-                     + 2 个公开探针（/healthz /readyz）；policy.go 的 servedPolicy 给全部 8 条写端点挂
+  httpapi/           传输层：标准库 http.ServeMux，20 个业务端点（5 条公开读 + 8 条受保护写：
+                     5 条资产写 create / source / build / validate / deprecate + `/promote` + 2 条 `/internal/*`
+                     ；V3 M2 T4 的定义聚合登记 + freeze / unfreeze 与 2 条读面；V3 M3c T12 的生命周期读面
+                     + 迁移写面）
+                     + 2 个公开探针（/healthz /readyz）；policy.go 的 servedPolicy 给全部写端点挂
                      kit service-token 闸；auth.go 鉴权先于限流；limit.go 按身份令牌桶
+  lifecycle/         V3 M3c T12 退役生命周期账：Store 端口（Latest / AppendIfCurrent / History /
+                     TransitionExists / Freezes，**没有** Update / Delete）+ Memory 与 PG 实现 +
+                     Service（契约 Validate + 本仓历史性校验 + 读面 Snapshot）。当前态由最新迁移行派生
+                     （不物化），无迁移行时按隐式 active；冻结点只读 `strategy.frozen_champions`。
+                     迁移写入口只有 HTTP handler（无定时器 / 无自动迁移，守卫测试钉住）
   compile/           Compile 门：Toolchain 执行器（-target=wasm-unknown、tinygo 强制 -no-debug、env 白名单、
                      toolchains.lock 二进制 sha256、超时、日志截断）
   compilerjob/       编译作业管线：Queue（批次排队 / 限并发 / 重试，状态词表与

@@ -1,13 +1,14 @@
 ---
 status: active
-last-verified: 2026-12-07
-verified-by: V3 M2 T4——新增 `strategy.strategy_definition_aggregates`（定义聚合登记账，append-only、按 definition_hash 幂等）与 `strategy.frozen_champions`（冠军冻结节 + 解冻审计，append-only + 活跃唯一部分索引）；两条都是数组末尾的可重入新建语句，已落地语句一字未改。此前：2026-12-01 I-V25.P6 两项结构增量
+last-verified: 2026-12-08
+verified-by: V3 M3c T12——新增 `strategy.lifecycle_transitions`（退役生命周期迁移账，append-only、`transition_id` 主键、`(definition_hash, decided_at DESC)` 索引；当前态由最新行派生不物化）；一条数组末尾的可重入新建语句 + 一条索引，已落地语句一字未改。此前：2026-12-07 V3 M2 T4 两张账表
 ---
 
 # DB Schema — tellurion-strategy
 
 > **所有权声明**：本仓**拥有 `strategy` schema 的 DDL**：策略定义、版本、artifact 元数据、字节码、编译作业、promote 审计、
-> V3 M2 T4 的定义聚合登记账与冠军冻结节账（`strategy_definition_aggregates` / `frozen_champions`）。是这八张表的唯一写者。
+> V3 M2 T4 的定义聚合登记账与冠军冻结节账（`strategy_definition_aggregates` / `frozen_champions`）、
+> V3 M3c T12 的退役生命周期迁移账（`lifecycle_transitions`）。是这九张表的唯一写者。
 > 上级依据：`tellurion:docs/design/qt-decoupling/data-service-contract-and-ownership.md` §1 —— **DDL 只有一个 owner**，同一个 PG 实例、每服务一个 schema，将来拆库是"按 schema 搬走"而不是重写。
 > 本文件是本仓表结构的**唯一真相源**：代码里的建表语句与它不一致时，**改代码**；要改表结构，先改本文件（结构级变更还要立 ADR）。
 
@@ -23,8 +24,8 @@ verified-by: V3 M2 T4——新增 `strategy.strategy_definition_aggregates`（�
 | `strategy.strategy_promotions` | promote 审计（append-only）：`strategy_id` / `version_hash` / `artifact_hash` / `actor` / `outcome` / `decided_at` / **`baseline_identity_hash`** / **`shadow_report_ref`** | 新建（2026-11-07，SVC-STRAT-G1）；两列门禁留痕于 2026-12-01 追加（I-V25.P6） |
 | `strategy.strategy_definition_aggregates` | V3 M2 T4 定义聚合登记账（append-only、按 `definition_hash` 幂等）：`definition_hash` PK / 坐标列（`strategy_id` / `version_hash` / `artifact_hash` / `config_hash` / `protocol_ref` / `universe_ref` / `label_ref` / `signal_refs` JSONB / `portfolio_ref` JSONB / `risk_policy_ref` / `execution_ref` / `cost_model_ref`）/ **`definition_json` JSONB**（密封后的 contracts `strategy.StrategyDefinition`）/ `created_at`；索引 `(strategy_id, definition_hash)` | 新建（2026-12-07，V3 M2 T4）。表名与 V2 的 `strategy_definitions` **刻意不同**：本表是 definition_hash（聚合身份）账，不是 V2 参数包门禁那本账——两表互不引用、互不改写。写者 `internal/registry.PG` |
 | `strategy.frozen_champions` | V3 M2 T4 冠军冻结节（append-only + 解冻审计）：`freeze_id` CHAR(32) PK / `strategy_id` / `definition_hash` / `artifact_hash` / `version_hash` / `protocol_ref` / `evidence_id` / `evidence_hash` / `review_refs` JSONB / `approved_by` / `approved_at` / **`set_hash`** / `unfrozen_at` / `unfrozen_by` / `unfrozen_reason` / `unfrozen_ref`；部分唯一索引 `(strategy_id) WHERE unfrozen_at IS NULL`（同一策略同时最多一个活跃冻结节） | 新建（2026-12-07，V3 M2 T4；存储 owner 归 strategy，设计 §6）。身份（`set_hash` / `freeze_id`）一律 contracts `frozen` 复算，不自报。写者 `internal/registry.PG` |
+| `strategy.lifecycle_transitions` | V3 M3c T12 退役生命周期迁移账（append-only）：`transition_id` TEXT PK / `definition_hash` / `from_state` / `to_state` / `reason` / `evidence_refs` JSONB / `actor` / `approver` / `rollback_to` / `freeze_id` / `decided_at`（TEXT，契约的 UTC 秒级 `Z` 字符串）/ `transition_hash` / `created_at`；索引 `(definition_hash, decided_at DESC)` | 新建（2026-12-08，V3 M3c T12；D-6 裁决八态状态机归 strategy）。**列与 contracts `lifecycle.Transition` 的 json 字段一一对应**（`from` / `to` 是 SQL 关键字，列名加 `_state` 后缀）；**当前态不物化**，由最新行派生（`ORDER BY decided_at DESC, transition_id DESC`），无任何行时为隐式 `active`。写者 `internal/lifecycle.PG`；**本包不写** `frozen_champions`，只按 `freeze_id` 只读关联 |
 | `quant.external_signals` | 外部模型信号注入（`content_hash` 幂等去重，`SignalStrategy` 按 `as_of` 拉取） | **不属本仓** · owner = **core strategy-runtime 模块**（与 H5 裁决的 `quant.strategy_state` 同源，SPEC-R-02）；DDL 在 `tellurion:pkg/storage/postgres.go`（Migration 048），写者 `tellurion:pkg/strategy/signal_store.go` |
-
 约束：
 - `strategy_definitions`：`(active_version_hash IS NULL) = (active_artifact_hash IS NULL)` 是建表语句里的旧约束，
   已由追加迁移 `strategy_definitions_active_ck` **取代**（ADR-0006，2026-11-12）：允许
@@ -60,6 +61,15 @@ verified-by: V3 M2 T4——新增 `strategy.strategy_definition_aggregates`（�
   部分唯一索引 `frozen_champions_active_strategy_idx ON (strategy_id) WHERE unfrozen_at IS NULL`
   保证同一策略同时最多一个活跃冻结节；旧冻结节永久可读（`approved_at` TIMESTAMPTZ 与契约的
   RFC3339 UTC 秒级 Z 结尾一一对应，写入侧已由 `frozen.Champion.Validate` 收口）。
+- `lifecycle_transitions`（V3 M3c T12，2026-12-08）：`PRIMARY KEY (transition_id)`；append-only。
+  索引 `lifecycle_transitions_definition_idx (definition_hash, decided_at DESC)` 服务于「当前态派生」。
+  **append-only 的兜底方式（设计取舍，登记在案）**：单角色部署下 `REVOKE UPDATE, DELETE` 无意义，
+  因此改为 ① store 接口**不提供** UPDATE / DELETE 方法（守卫测试 `TestLifecycleStoreHasNoUpdateOrDelete`
+  用反射钉住），② 重复 `transition_id` 由主键拒绝（`409 lifecycle_transition_duplicate`），
+  ③ `AppendIfCurrent` 在事务内用 `pg_advisory_xact_lock(hashtextextended(definition_hash,0))` 复核
+  「最新行派生的当前态仍等于 `from`」后落行（并发也不会 fork）。
+  `decided_at` 是 TEXT 而不是 TIMESTAMPTZ：契约要求逐字保存 UTC 秒级 `Z` 字符串，字典序即时间序。
+  **终态后旧行与旧冻结点永久可读**（读面不删不滤）。
 - `version_hash` 由**源码 canonical 化后 sha256**派生，内容改必须改 hash。
   输入六项与域标签由 contracts `v0.5.0` 起提供（`StrategyVersionInput` / `DomainStrategyVersionHash`，G5 ③ 收编；现 pin `v0.9.0`），
   本仓不再定义第二份；域字符串逐字节未变，**历史 `version_hash` 全部仍然有效**。
@@ -134,6 +144,9 @@ QT-20 的 run 级参数投递。本仓登记 14 条 `carrier=builtin` 是**可�
   已落地建表语句一字未改；无回填（见 §1 约束里对旧行的说明）。
 - **2026-11-09（SVC-CORE-STRAT-RETIRE）**：core 侧 Migration 011 的 `strategies` 建表与两条索引已退役（不在 core
   `migrationStatements()` 里）；`docs/migrations/011_add_strategies_table.sql` 仅作历史镜像保留、不执行。本仓 DDL 不受影响。
+- **2026-12-08（V3 M3c T12）**：数组末尾追加 `CREATE TABLE IF NOT EXISTS strategy.lifecycle_transitions`
+  + `CREATE INDEX IF NOT EXISTS lifecycle_transitions_definition_idx`；已落地语句一字未改，空库 / 既有库都可重入
+  （`TestPGMigrationsAreReplayable` 连跑两次指纹不变）。
 - 每条必须可重入（`IF NOT EXISTS` / `IF EXISTS`），且能在空库上一次跑完。
 - 跨 schema 取数只走**只读视图或 API**；出现 `join` 别人的表就是边界腐化的第一信号。
 - 结构变更的同步义务：本文件 + `docs/ARCHITECTURE.md` 的「数据归属」节必须同一次提交里更新。

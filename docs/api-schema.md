@@ -1,15 +1,15 @@
 ---
 status: active
-last-verified: 2026-12-07
-verified-by: 2026-12-07 V3 M2 T4——新增定义聚合登记读面（`strategy_definition_aggregates`）与冠军冻结节/解冻审计（`frozen_champions`，contracts `frozen` v0.28.0）：5 条新端点（3 写 + 2 读）、8 个新领域码、冻结期写入拒（登记不同定义 / deprecate 冻结版本）。此前：2026-12-01 I-V25.P6 影子门禁——`promote` 可选 body 增 `shadow`，新增 8 个 400/409 领域码。此前：2026-11-12 写侧收紧落地（ADR-0005 + `STRAT-WRITE-AUTH-ROLLOUT`）
+last-verified: 2026-12-08
+verified-by: 2026-12-08 V3 M3c T12——新增退役生命周期账两条端点（`GET /api/strategy-lifecycle/{definition_hash}` 读面 + `POST .../transitions` 写面，contracts `lifecycle` v0.31.0 的 `Transition` 形状）、6 个新领域码；写面 service-only，无后台自动迁移。此前：2026-12-07 V3 M2 T4——定义聚合登记读面与冠军冻结节/解冻审计（5 条端点、8 个领域码）。此前：2026-12-01 I-V25.P6 影子门禁
 ---
 
 # API Schema — tellurion-strategy
 
-> **实现状态（2026-12-07 复核）**：18 个业务端点——**7 条公开读**（`versions` / `promotions` / `builds/{job_id}` / `resolve` / `artifact` +
-> V3 M2 T4 的 `strategy-definitions` 读面 / `frozen-state`）
-> + **11 条受保护写**（5 条资产写 create / source / build / validate / deprecate，`/promote`，2 条 `/internal/*`，
-> V3 M2 T4 的定义聚合登记 / freeze / unfreeze）——由 `internal/httpapi` 落地，
+> **实现状态（2026-12-08 复核）**：20 个业务端点——**8 条公开读**（`versions` / `promotions` / `builds/{job_id}` / `resolve` / `artifact` +
+> V3 M2 T4 的 `strategy-definitions` 读面 / `frozen-state` + V3 M3c T12 的 `strategy-lifecycle` 读面）
+> + **12 条受保护写**（5 条资产写 create / source / build / validate / deprecate，`/promote`，2 条 `/internal/*`，
+> V3 M2 T4 的定义聚合登记 / freeze / unfreeze，V3 M3c T12 的生命周期迁移）——由 `internal/httpapi` 落地，
 > 另有 2 条公开探针；语义在 `internal/asset.Service`（均是标准库 `net/http`，不是 gin）。写侧收紧按 2026-11-12 裁决 A 的**跨仓两步走**完成：
 > agent 侧带 token 能力先发布（`tellurion-agent@a59631e`），本仓随后把 5 条写端点并入 `servedPolicy`（`internal/httpapi/policy.go:20-29`），
 > 中间不留断链窗口；见 ADR-0005 与 `docs/TASKS.md` 的 `STRAT-WRITE-AUTH-ROLLOUT`。
@@ -170,6 +170,36 @@ body 形状（可选；只在替换时必需）：
 > validate / deprecate 非冻结版本）仍走 V2 状态机——冻结锁的是**策略聚合身份**（definition_hash）与
 > 被冻结版本的退役权，不是整个资产面的写锁。跨策略互不影响。
 
+### 退役生命周期账（V3 M3c T12，2026-12-08）
+
+> 目的（V3 设计 §4.3 / §7 / §8.3，D-6 裁决）：退役生命周期的**唯一权威**是
+> `strategy.lifecycle_transitions`（append-only 迁移账）。八态与 18 条合法边全部由
+> contracts `lifecycle`（v0.31.0）判定；本仓只补**历史性判据**（`from` == 当前态、
+> `rollback_to` 在历史上出现过、退役 / 取代的 `freeze_id` 真实存在）并回显冻结点。
+> **没有任何后台自动迁移**：写面只有下面这一条路由（守卫测试
+> `TestLifecycleAppendOnlyReachableFromHTTP` 钉住 `Append` 的调用点）。退役迁移
+> **不写** `run.run_evidence`（D-7：不建第二本账）。
+
+#### 写侧（service-only，一条）
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| POST | `/api/strategy-lifecycle/{definition_hash}/transitions` | 追加一次迁移。body = **contracts `lifecycle.Transition` 的 JSON**，严格解码走契约 `ParseTransition`（未知字段 / 尾部多余内容 / 8 态与边表 / `reason` / `actor` / `approver`（`agent:` 不得批准）/ `evidence_refs`（≥1 条 `scheme://`、不重复）/ `rollback_to`（非终态）/ 终态必须带 `freeze_id` / `transition_hash` 复算 —— 任一不符即 400）。路径里的 `definition_hash` 必须与 body 一致 → 201 回写入的这一行 |
+
+> **本仓追加的历史性判据**（契约判不了，因为它零状态）：
+> ① `from` 必须等于该定义当前态（由最新迁移行派生；无行时为隐式 `active`）；
+> ② `rollback_to` 必须在该定义历史上出现过（历史行的 `from` / `to` ∪ 隐式 `active`）；
+> ③ `to=retired` 的 `freeze_id` 必须存在于 `strategy.frozen_champions` **且属于该 `definition_hash`**；
+> ④ `to=superseded` 的 `freeze_id` 必须存在（可以是**后继定义**的冻结点——后继定义的
+> `definition_hash` 由 `evidence_refs` 里的 `strategy-definition://` 坐标携带，v1 不加字段）；
+> ⑤ 重复 `transition_id` 即拒（append-only 的重放兜底）。
+
+#### 读侧（公开，一条）
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/api/strategy-lifecycle/{definition_hash}` | `{definition_hash, state, derived_from, allowed_transitions, history, freezes}`：当前态由最新迁移行派生（`derived_from` = `bootstrap`（隐式 active）或 `transition:<id>`），`history` 升序全量（**终态后不删不滤**），`freezes` 是按 `freeze_id` 只读关联出的冻结点（不写 `frozen_champions`） |
+
 ### 探针（公开、无鉴权、不限流）
 
 | 方法 | 路径 | 用途 |
@@ -185,7 +215,7 @@ body 形状（可选；只在替换时必需）：
 > **决策来源**：本节的姿态（5 条公开读 / 8 条 `service` 闸 / `DecideStartup` 启动闸 / promote 的 `X-Actor`）已固化为
 > [ADR-0005 · 鉴权姿态与端口隔离边界](adr/0005-鉴权姿态与端口隔离边界.md)；本节只留可执行的行为表，取舍理由见 ADR。
 
-**八条写端点挂鉴权闸**（`internal/httpapi/policy.go:20-29`，裁决 ⑫ + 写侧收紧）：
+**写端点挂鉴权闸**（`internal/httpapi/policy.go`，裁决 ⑫ + 写侧收紧）：
 
 | 方法 | 路径 | 允许角色 |
 |---|---|---|
@@ -197,10 +227,12 @@ body 形状（可选；只在替换时必需）：
 | POST | `/api/strategies/{id}/versions/{hash}/promote` | `service` |
 | POST | `/internal/strategies/{id}/artifacts` | `service` |
 | POST | `/internal/strategies/{id}/builds/{job_id}` | `service` |
+| POST | `/api/strategy-lifecycle/{definition_hash}/transitions` | `service`（V3 M3c T12，2026-12-08） |
 
 - 凭证：`Authorization: Bearer <access token>`（service token = kit `IssueServiceToken`，`role=service`）。
   无 token / 坏 token / 用 refresh token → 401 `unauthenticated`；角色不对 → 403 `forbidden`。
-- 其余 5 条**读端点**（`versions` / `promotions` / `builds/{job_id}` / `resolve` / `artifact`）保持公开，靠端口隔离
+- 其余**读端点**（`versions` / `promotions` / `builds/{job_id}` / `resolve` / `artifact` / `strategy-definitions` /
+  `frozen-state` / `strategy-lifecycle`）保持公开，靠端口隔离
   （默认 `127.0.0.1:8090`，只在集群内/回环）。读面不带写入能力，加闸只会让 core / UI 的读链路无故要 token；
   这条豁免**不覆盖写**——5 条写端点已于 2026-11-12 并入上表（`TestReadRoutesRemainPublic` 钉住读侧仍公开）。
 - **启动闸三态**（kit `DecideStartup`，2026-11-12 与 risk / analytics 等同口径）：
@@ -318,7 +350,8 @@ body 形状（可选；只在替换时必需）：
 > HTTP 层哨兵（不是 `asset.` 领域码）：`errAuthUnavailable` → 503 `auth_unavailable`、
 > `errAuditFailed` → 500 `audit_failed`、`errAuditUnavailable` → 503 `audit_unavailable`
 > （审计读面未装配存储；读不到 ≠ 没有审批行，不许回空列表）、`errRegistryUnavailable` → 503
-> `registry_unavailable`（定义聚合登记读面未装配；同口径不伪装成「没有数据」）。
+> `registry_unavailable`（定义聚合登记读面未装配；同口径不伪装成「没有数据」）、`errLifecycleUnavailable`
+> → 503 `lifecycle_unavailable`（生命周期账未装配；同口径不伪装成「没有迁移行」）。
 
 ### 2.1.1 定义聚合与冻结节哨兵（`internal/registry` → HTTP，V3 M2 T4）
 
@@ -336,6 +369,21 @@ body 形状（可选；只在替换时必需）：
 
 > `contracts.ErrAbiVersionMismatch` **不在本服务的出口表里**：本仓不判定内核能力集，只在解析
 > `abi_version` 时用 `ErrInvalidABIVersion`（400）。跨仓消费方按契约哨兵 `errors.Is` 判定的语义不变。
+
+### 2.1.2 退役生命周期账哨兵（`internal/lifecycle` → HTTP，V3 M3c T12）
+
+| 哨兵（`lifecycle.`） | HTTP | wire code | 触发 |
+|---|---|---|---|
+| `ErrTransitionInvalid` | 400 | `invalid_request` | 契约 `Validate` 失败：8 态 / 18 条边里没有这条边、`reason` 空、`actor` 空、`approver` 为 `agent:*` 或空、`evidence_refs` 为空 / 形状不合法 / 重复、`rollback_to` 是终态、终态缺 `freeze_id`、`transition_hash` 复算不符 |
+| `ErrInvalidDefinitionHash` | 400 | `invalid_request` | `definition_hash` 不是 64 位小写 hex（读面与写面共用） |
+| `ErrDuplicateTransition` | 409 | `lifecycle_transition_duplicate` | 同一 `transition_id` 已记录（append-only 的重放兜底；主键 + 服务层各拒一次） |
+| `ErrStateMismatch` | 409 | `lifecycle_state_mismatch` | `from` 不等于该定义当前态（派生自最新迁移行 / 隐式 `active`）；含并发下被别的写入抢先的情形 |
+| `ErrTerminalState` | 409 | `lifecycle_terminal_state` | 当前态已是 `retired` / `superseded` 还试图迁移（防线二：正常先在契约边表被 400 拒） |
+| `ErrRollbackUnknown` | 409 | `lifecycle_rollback_unknown` | `rollback_to` 不在该定义历史上出现过的状态里（历史行的 `from` / `to` ∪ 隐式 `active`） |
+| `ErrFreezeNotUsable` | 409 | `lifecycle_freeze_mismatch` | `to=retired` / `to=superseded` 的 `freeze_id` 不在 `strategy.frozen_champions`；或退役引用的冻结点属于**另一个** `definition_hash` |
+
+> `errLifecycleUnavailable` → 503 `lifecycle_unavailable`（账本未装配；读不到 ≠ 空账，
+> 不许伪装成「一切 active」）。读面另有 `ErrInvalidDefinitionHash` 一条 400。
 
 ### 2.2 编译链路七类失败语义（G4 ①）
 
@@ -546,7 +594,9 @@ QT-41b ③-⑤ 那句「Resolve/Fetch/Verify/Mount 分界」漏了 Compile 且�
 | 18 | `POST /api/strategy-definitions/{id}/unfreeze` | v1 | 400 `invalid_request` / `unfreeze_audit_missing`；409 `not_frozen`；503 `registry_unavailable` |
 | 19 | `GET /api/strategy-definitions/{id}?definition_hash=` | v1 | 400 `invalid_request`（缺 definition_hash）；404 `definition_not_found`；503 `definition_recompute_mismatch`（存储损坏信号，fail-closed）/ `registry_unavailable` |
 | 20 | `GET /api/strategy-definitions/{id}/frozen-state` | v1 | 500 `internal`（活跃冻结节多于一行 = 存储损坏）；503 `registry_unavailable` |
+| 21 | `POST /api/strategy-lifecycle/{definition_hash}/transitions` | v1 | 400 `invalid_request`（未知字段 / 尾部多余内容 / 契约 `Validate` 失败：非法边、`reason` / `actor` / `approver` / `evidence_refs` / `freeze_id` / `transition_hash` 任一不合形状）；401 `unauthenticated`；403 `forbidden`；409 `lifecycle_transition_duplicate` / `lifecycle_state_mismatch` / `lifecycle_terminal_state` / `lifecycle_rollback_unknown` / `lifecycle_freeze_mismatch`；503 `auth_unavailable` / `lifecycle_unavailable` |
+| 22 | `GET /api/strategy-lifecycle/{definition_hash}` | v1 | 400 `invalid_request`（`definition_hash` 不是 64 位小写 hex）；503 `lifecycle_unavailable` |
 
-- **429 `rate_limited`**：1–12 与 15–19 全部适用（按身份令牌桶，超限带 `Retry-After`）。探针 13–14 豁免。
+- **429 `rate_limited`**：1–12、15–19 与 21–22 全部适用（按身份令牌桶，超限带 `Retry-After`）。探针 13–14 豁免。
 - **500 `internal`**：所有端点的兜底，只用于真正的服务端故障；promote 的审计故障用更精确的 `audit_failed`。
-- **401 / 403 / 503 `auth_unavailable`**：只出现在受保护的三条（5、11、12）。
+- **401 / 403 / 503 `auth_unavailable`**：只出现在受保护的写面（5、11、12、21）。

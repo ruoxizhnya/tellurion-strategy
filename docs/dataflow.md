@@ -1,7 +1,7 @@
 ---
 status: active
-last-verified: 2026-12-01
-verified-by: I-V25.P6 影子门禁接入 promote 主链路——替换线上基线先过 `guardBaselineReplacement`（写 active 之前，409 分码拒绝、审计不落行），放行后审计落 `baseline_identity_hash` / `shadow_report_ref`；失败模式表补三行。此前：2026-11-11 文档对齐审计——contracts pin 记 `v0.9.0`（`version_hash` 域标签自 `v0.5.0` 起收编，值不变）；主链路与编译支线复核无变化
+last-verified: 2026-12-08
+verified-by: V3 M3c T12——新增生命周期迁移链路（唯一写入口是 HTTP handler，无定时器 / 无自动迁移；历史性校验 + advisory lock + append-only INSERT；冻结点只读）。此前：I-V25.P6 影子门禁接入 promote 主链路——替换线上基线先过 `guardBaselineReplacement`（写 active 之前，409 分码拒绝、审计不落行），放行后审计落 `baseline_identity_hash` / `shadow_report_ref`；失败模式表补三行。此前：2026-11-11 文档对齐审计——contracts pin 记 `v0.9.0`（`version_hash` 域标签自 `v0.5.0` 起收编，值不变）；主链路与编译支线复核无变化
 ---
 
 # Dataflow — tellurion-strategy
@@ -78,6 +78,14 @@ verified-by: I-V25.P6 影子门禁接入 promote 主链路——替换线上基�
      不一致当 miss 并删文件。artifact **永不失效**（同 hash 同内容），只按容量驱逐。
    - `resolve?ref=latest`：结果按 strategy_id 缓存 **TTL 300s**；`promote` / `deprecate` 成功后在同一进程内主动失效
      （响应已携带新 hash，不引 webhook / msgbus）。
+9. 生命周期迁移（V3 M3c T12，2026-12-08）：**只有人类 / 操作面** `POST /api/strategy-lifecycle/{definition_hash}/transitions`
+   → 契约 `lifecycle.ParseTransition`（严格解码 + `Validate`）→ `internal/lifecycle.Service.Append` 做历史性校验
+   （`from` == 由最新迁移行派生的当前态；`rollback_to` 在历史上出现过；`retired`/`superseded` 的 `freeze_id` 存在，
+   退役还要求同 `definition_hash`——只读 `strategy.frozen_champions`）→ 事务内 `pg_advisory_xact_lock(definition_hash)`
+   复核当前态 → INSERT `strategy.lifecycle_transitions`（append-only）。
+   **没有定时器、没有触发评估、启动期不写行**（守卫测试 `TestLifecycleAppendOnlyReachableFromHTTP` 钉住 `Append` 只有一个调用点）；
+   触发评估归 orchestration（T13），运行时证据归 core（`run.run_evidence`，D-7：本表才是唯一权威）。
+   读面 `GET /api/strategy-lifecycle/{definition_hash}` 由历史派生当前态（不物化），终态后历史与冻结点全量可读。
 
 ## 3. 失败模式（每一处 fail-closed 都要能指名）
 
