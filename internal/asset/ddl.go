@@ -198,4 +198,30 @@ var migrationStatements = []string{
 	)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS frozen_champions_active_strategy_idx
 		ON strategy.frozen_champions (strategy_id) WHERE unfrozen_at IS NULL`,
+
+	// V3 M3c T12（2026-12-08，docs/design/v3-0-m3-implementation-design.md §4.3 / §7 / §8.3；
+	// D-6 裁决退役状态机归 strategy）：生命周期迁移账，append-only。列逐一对齐
+	// contracts `lifecycle.Transition` 的 json 字段（`from` / `to` 是 SQL 关键字，
+	// 列名加 `_state` 后缀；`decided_at` 存契约的 UTC 秒级 `Z` 字符串，逐字一致）。
+	//
+	// append-only 在 DDL 层**没有** REVOKE UPDATE/DELETE（单角色部署下无效）：
+	// 兜底是 store 接口不提供 UPDATE/DELETE 方法（守卫测试钉住）+ 主键拒绝重放
+	// 同一 `transition_id`。当前态不物化，由最新行派生（下面的复合索引服务于它）。
+	`CREATE TABLE IF NOT EXISTS strategy.lifecycle_transitions (
+		transition_id   TEXT PRIMARY KEY,
+		definition_hash TEXT NOT NULL,
+		from_state      TEXT NOT NULL,
+		to_state        TEXT NOT NULL,
+		reason          TEXT NOT NULL,
+		evidence_refs   JSONB NOT NULL,
+		actor           TEXT NOT NULL,
+		approver        TEXT NOT NULL,
+		rollback_to     TEXT,
+		freeze_id       TEXT,
+		decided_at      TEXT NOT NULL,
+		transition_hash TEXT NOT NULL,
+		created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+	)`,
+	`CREATE INDEX IF NOT EXISTS lifecycle_transitions_definition_idx
+		ON strategy.lifecycle_transitions (definition_hash, decided_at DESC)`,
 }

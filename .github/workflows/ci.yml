@@ -64,7 +64,10 @@ jobs:
         run: go test ./internal/asset -run '^TestPGMigrationsAreReplayable$' -count=1 -v
 
       - name: Test
-        run: go test ./... -count=1 -coverprofile=coverage.out
+        # `-p 1`：库侧用例共享同一个 `strategy` schema，跨包并行会互相污染
+        # （V3 M3c T12 实测：`internal/registry` 的夹具清 `frozen_champions` 时，
+        # 并行跑的 `internal/lifecycle` 正读它 → 假红）。与 tellurion-agent 同口径。
+        run: go test ./... -count=1 -p 1 -coverprofile=coverage.out
 
       # STRATEGY-CI-GATES：覆盖率门。阈值来源见 AGENTS.md §2：2026-11-13 隔离
       # PG 16 真跑全套件实测 77.6%，取整 77 − 5 = 72。
@@ -80,7 +83,7 @@ jobs:
 
       # X-CI-RACE-STATICCHECK：竞态门。ubuntu-latest 自带 gcc，cgo 可用。
       - name: Test（-race）
-        run: go test -race ./... -count=1
+        run: go test -race ./... -count=1 -p 1
 
       - name: Staticcheck
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...

@@ -28,6 +28,7 @@ import (
 	"tellurion-strategy/internal/asset"
 	"tellurion-strategy/internal/compilerclient"
 	"tellurion-strategy/internal/httpapi"
+	"tellurion-strategy/internal/lifecycle"
 	"tellurion-strategy/internal/registry"
 )
 
@@ -190,6 +191,22 @@ func run() error {
 		return err
 	}
 
+	// V3 M3c T12：退役生命周期账（append-only 迁移行 + 读面）。
+	// PG 腿复用同一连接池（DDL 已由 pg.Migrate 执行）；内存腿没有 frozen_champions，
+	// 因此退役 / 取代的冻结点校验在无库形态下必然 fail-closed（这是有意的）。
+	lifecycleStore := lifecycle.Store(lifecycle.NewMemory())
+	if registryPool != nil {
+		pgLifecycle, err := lifecycle.NewPG(registryPool)
+		if err != nil {
+			return err
+		}
+		lifecycleStore = pgLifecycle
+	}
+	lifecycleSvc, err := lifecycle.NewService(lifecycleStore)
+	if err != nil {
+		return err
+	}
+
 	// 三态装配：第 3 态（显式 loopback-published）用开放闸；第 1/2 态都走 kit
 	// 闸（有 secret ⇒ 全闸；无 secret ⇒ 受保护路由 503、读端点公开）。
 	authorizer := httpapi.NewAuthorizer(tokens)
@@ -201,6 +218,7 @@ func run() error {
 		httpapi.WithReadiness(readiness),
 		httpapi.WithPromotionLog(promotionLog),
 		httpapi.WithDefinitionRegistry(defRegistry),
+		httpapi.WithLifecycle(lifecycleSvc),
 	)
 	if err != nil {
 		return err

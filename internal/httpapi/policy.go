@@ -32,6 +32,9 @@ var servedPolicy = kithttp.MustNewPolicy(map[string]kithttp.Rule{
 	"POST /api/strategies/{id}/definitions":        {Roles: []string{"service"}},
 	"POST /api/strategy-definitions/{id}/freeze":   {Roles: []string{"service"}},
 	"POST /api/strategy-definitions/{id}/unfreeze": {Roles: []string{"service"}},
+	// V3 M3c T12（2026-12-08）：生命周期迁移的唯一写面（设计 §8.3「没有自动边」）。
+	// 迁移改变策略的可用性，是写操作 ⇒ 与既有写端点同口径只认 service。
+	"POST /api/strategy-lifecycle/{definition_hash}/transitions": {Roles: []string{"service"}},
 })
 
 // ServedPolicyEntries 返回实际生效的策略表副本（守卫测试用）。

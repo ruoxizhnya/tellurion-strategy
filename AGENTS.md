@@ -6,9 +6,11 @@
 
 策略**资产**服务：策略定义 / 版本 / artifact / resolve（编译与执行三分里的"资产"这一分）。**策略运行时不做成服务**——逐 bar 执行留在 core 进程内。
 
-**状态**：✅ 资产服务落地（2026-11-12 复核）——`internal/asset`（Memory + PG Store、启动迁移、两级缓存、latest TTL、job 持久化、
-14 个内置策略登记、so 符号校验）+ `internal/httpapi`（13 个业务端点：**5 条公开读** + **8 条受保护写**——5 条资产写
-create / source / build / validate / deprecate 已收紧，加 `/promote` + 2 条 `/internal/*`，均只认 `service`；另有 2 条探针）
+**状态**：✅ 资产服务落地（2026-12-08 复核）——`internal/asset`（Memory + PG Store、启动迁移、两级缓存、latest TTL、job 持久化、
+14 个内置策略登记、so 符号校验）+ `internal/httpapi`（20 个业务端点：**8 条公开读** + **12 条受保护写**——5 条资产写
+create / source / build / validate / deprecate 已收紧，加 `/promote` + 2 条 `/internal/*`，V3 M2 T4 的定义聚合登记 / freeze / unfreeze，
+V3 M3c T12 的生命周期迁移，均只认 `service`；另有 2 条探针）
++ `internal/lifecycle`（V3 M3c T12：退役生命周期账，append-only；**没有任何后台自动迁移**，唯一写入口是 `POST /api/strategy-lifecycle/{definition_hash}/transitions`）
 + `internal/compile`（真 TinyGo 0.34.0 锁与 `-no-debug`）
 + `internal/compilerjob` + `cmd/*` 已落地。G5（2026-10-24）补了编译 job 的**队列 / 重试 / 限并发**（`compilerjob.Queue`，
 状态词表与 `strategy_build_jobs` 同一套）。QT-41c（2026-10-25）收口了编译链路跨进程闭环：
@@ -49,7 +51,8 @@ go test ./...
   - PG：`STRATEGY_TEST_DSN='postgres://postgres:postgres@127.0.0.1:5432/tellurion_strategy_test?sslmode=disable' go test ./internal/asset -count=1`
   - 真工具链：`STRATEGY_TINYGO_IMAGE=tinygo/tinygo:0.34.0 go test ./internal/compile -run TestCompile_RealTinyGoImage -v`
     （证据与复现步骤见 `docs/evidence/QT-41b-tinygo-0.34.0.md`）
-- CI（`.github/workflows/ci.yml`，单 job `go`）：`gofmt` → `go build` → `go vet` → `govulncheck@latest ./...`（依赖漏洞门，X-DEP-BUMP-CONSUMERS）→ **Apply migrations（`asset.PG.Migrate`，即 `TestPGMigrationsAreReplayable`）** → `go test ./... -count=1 -coverprofile=coverage.out` + **覆盖率门**（STRATEGY-CI-GATES）→ `go test -race ./... -count=1`（竞态门，X-CI-RACE-STATICCHECK）→ `staticcheck@v0.8.2 ./...`（`go run`，版本已钉）。
+- CI（`.github/workflows/ci.yml`，单 job `go`）：`gofmt` → `go build` → `go vet` → `govulncheck@latest ./...`（依赖漏洞门，X-DEP-BUMP-CONSUMERS）→ **Apply migrations（`asset.PG.Migrate`，即 `TestPGMigrationsAreReplayable`）** → `go test ./... -count=1 -p 1 -coverprofile=coverage.out` + **覆盖率门**（STRATEGY-CI-GATES）→ `go test -race ./... -count=1 -p 1`（竞态门，X-CI-RACE-STATICCHECK）→ `staticcheck@v0.8.2 ./...`（`go run`，版本已钉）。
+- **`-p 1` 是必须的**（2026-12-08，V3 M3c T12 实测）：库侧用例共享同一个 `strategy` schema，跨包并行会互相污染——`internal/registry` 的夹具清 `frozen_champions` 时，并行跑的 `internal/lifecycle` 正读它 ⇒ 假红（`lifecycle_freeze_mismatch`）。与 tellurion-agent 同口径。
 - **CI 的 DB 腿（STRATEGY-CI-GATES，2026-11-13）**：Test job 起 `postgres:16` service（`pg_isready`）+ job 级注入 `STRATEGY_TEST_DSN`（CI 内临时库 `tellurion_strategy_test`，**绝不指向部署库**）。Test 前先跑 `go test ./internal/asset -run '^TestPGMigrationsAreReplayable$' -count=1 -v` 应用迁移——入口就是服务启动同款 `PG.Migrate`（`ddl.go` 是 `strategy` schema 唯一建表真相，幂等只前滚），不另造 `.sql` 镜像、不复制 core 脚本。效果：库侧 **14 条**用例由 SKIP 转 PASS（带 DSN 159 PASS / 1 SKIP〔仅 tinygo 设计性 skip〕，无 DSN 145 PASS / 15 SKIP）；**本地不设 DSN 仍按设计 skip**。
 - **覆盖率门（STRATEGY-CI-GATES）**：阈值 **72%**（语句加权，`go tool cover -func` 的 total），来源 = 2026-11-13 在隔离 PG 16 上真跑全套件实测 **77.6%**（2,575 条语句），取整 77 减 5（跨仓口径见 `tellurion:docs/TASKS.md` → `X-COVERAGE-FLOOR`）。低于阈值 `exit 1`。**这 5 点余量是防累计漂移的缓冲**：删单个可编译测试文件最多掉 3.1 点（`internal/asset/builtin_test.go` ⇒ 74.5%），整包测试全删（`internal/compilerclient`）也只掉 4.0 点（73.6%）；漏配 DSN 时实测 **66.1% < 72% 直接红**（门真正要拦的事故）。删到破坏编译的用例（如 `internal/asset/asset_test.go`）时测试步 `EXIT=1` 红。
 
@@ -76,7 +79,7 @@ go test ./...
 
 | 依赖 | 版本 | 说明 |
 |---|---|---|
-| `github.com/ruoxizhnya/tellurion-contracts` | `v0.28.0`（2026-12-07 升，V3 M2 T4；此前 `v0.26.0`，台账曾写 `v0.10.0` —— 滞后均已订正） | 实际使用 `engine` 子包（package 名仍是 `contracts`）：`StrategyRef` / `ParseStrategyRef` / `ArtifactHash` / `HostABIContracts` / abi 哨兵 / **编译·资产四哨兵**（`ErrCompileFailed` / `ErrCompileUnavailable` / `ErrSourceTooLarge` / `ErrArtifactTooLarge`，本仓以同名别名消费，见 `internal/asset/errors.go`）；QT-22 起消费 `StrategyVersionInput` / `DomainStrategyVersionHash`（G5 ③ 已收编：`internal/asset/hash.go` 无本地定义，编码委托 `StrategyVersionInput.Hash()`；域字符串逐字节未变）。**V3 M1 T2 起新增**：`contracts/strategy`（`StrategyDefinition` / `SignalRef` / `PolicyRef` 纯形状，无 hash 方法——ADR-053 D4 裁定 `definition_hash` 算法归本仓 `internal/definition`）、`contracts/canonical`（字节原语，本仓唯一允许的 canonical 实现）、`contracts/research`（`ProtocolRef` / `SpecRef`）。**V3 M2 T4 起新增**：`contracts/frozen`（`Champion` / `ComputeSetHash` / `ComputeFreezeID` / `Validate`——`frozen_champions` 的身份只由契约复算，本仓不自造）。本仓不引用 `contracts/market`，别名退役不影响本仓 |
+| `github.com/ruoxizhnya/tellurion-contracts` | `v0.31.0`（2026-12-08 升，V3 M3c T12；此前 `v0.28.0`（V3 M2 T4），台账曾写 `v0.10.0` —— 滞后均已订正） | 实际使用 `engine` 子包（package 名仍是 `contracts`）：`StrategyRef` / `ParseStrategyRef` / `ArtifactHash` / `HostABIContracts` / abi 哨兵 / **编译·资产四哨兵**（`ErrCompileFailed` / `ErrCompileUnavailable` / `ErrSourceTooLarge` / `ErrArtifactTooLarge`，本仓以同名别名消费，见 `internal/asset/errors.go`）；QT-22 起消费 `StrategyVersionInput` / `DomainStrategyVersionHash`（G5 ③ 已收编：`internal/asset/hash.go` 无本地定义，编码委托 `StrategyVersionInput.Hash()`；域字符串逐字节未变）。**V3 M1 T2 起新增**：`contracts/strategy`（`StrategyDefinition` / `SignalRef` / `PolicyRef` 纯形状，无 hash 方法——ADR-053 D4 裁定 `definition_hash` 算法归本仓 `internal/definition`）、`contracts/canonical`（字节原语，本仓唯一允许的 canonical 实现）、`contracts/research`（`ProtocolRef` / `SpecRef`）。**V3 M2 T4 起新增**：`contracts/frozen`（`Champion` / `ComputeSetHash` / `ComputeFreezeID` / `Validate`——`frozen_champions` 的身份只由契约复算，本仓不自造）。**V3 M3c T12 起新增**：`contracts/lifecycle`（8 态 `State` / `IsValid` / `IsTerminal` / `AllowedTransitions` / `IsAllowedTransition` / 12 字段 `Transition`（`Validate` / `ComputeHash`）/ 严格 `ParseTransition`——边表与指纹唯一真相在契约，本仓 `internal/lifecycle` 只做别名与历史性校验）。本仓不引用 `contracts/market`，别名退役不影响本仓 |
 | `github.com/jackc/pgx/v5` | `v5.11.0`（2026-11-12 随 kit `v0.5.0` 的 MVS 抬升，消除 GO-2026-5004；`go` directive 同步 `1.26.11`） | **生产 PG `Store`**（`internal/asset/pgstore.go`）与连接池；版本与 core / kit / data 仓一致。仅存储层使用，不把 `pgx` 类型泄进领域模型 |
 | `github.com/ruoxizhnya/tellurion-kit` | `v0.5.0`（2026-11-12 随 `X-DEP-BUMP-CONSUMERS` 从 `v0.2.0` 升；2026-11-07 引入 `v0.1.4`，G1；2026-11-10 随 kit `KT-13` 升） | `auth` + `auth/httpadapter`：service-token 校验、角色 any-of、`RouteKey`、启动闸 `DecideStartup`。只在 `internal/httpapi` 与 `cmd/assetservice` 使用，不把 kit 类型泄进 `internal/asset` 领域模型 |
 | `github.com/stretchr/testify` | `v1.11.1` | **仅测试**断言（与 contracts 仓同版本）；随 QT-41/41b 测试引入，2026-10-23 补登记 |

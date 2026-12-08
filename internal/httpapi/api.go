@@ -18,10 +18,12 @@ import (
 	"time"
 
 	contracts "github.com/ruoxizhnya/tellurion-contracts/engine"
+	contractlifecycle "github.com/ruoxizhnya/tellurion-contracts/lifecycle"
 	"github.com/ruoxizhnya/tellurion-contracts/research"
 	contractsstrategy "github.com/ruoxizhnya/tellurion-contracts/strategy"
 
 	"tellurion-strategy/internal/asset"
+	"tellurion-strategy/internal/lifecycle"
 	"tellurion-strategy/internal/registry"
 )
 
@@ -57,6 +59,9 @@ var (
 	// errRegistryUnavailable 表示 V3 M2 T4 的定义聚合登记读面没装配：读不到 ≠
 	// 没有登记行，必须 503 而不是回一份空结果（与 promotion 审计同口径）。
 	errRegistryUnavailable = errors.New("definition registry is not configured")
+	// errLifecycleUnavailable 表示 V3 M3c T12 的生命周期账没装配：读不到 ≠
+	// 「没有迁移行」，必须 503 而不是回一份「一切 active」的空账。
+	errLifecycleUnavailable = errors.New("lifecycle ledger is not configured")
 )
 
 // API 是业务端点（5+2 条公开读 + 11 条受保护写）+ 2 个探针的路由器。
@@ -68,6 +73,7 @@ type API struct {
 	readiness    func(context.Context) error
 	promotionLog asset.PromotionLog
 	registry     *registry.Service
+	lifecycle    *lifecycle.Service
 }
 
 // Option 按需装配鉴权闸、限流、就绪检查与 promote 审计。
@@ -89,6 +95,12 @@ func WithPromotionLog(l asset.PromotionLog) Option {
 // 未装配时五条新端点 503 registry_unavailable（不伪装成「没有数据」）。
 func WithDefinitionRegistry(reg *registry.Service) Option {
 	return func(a *API) { a.registry = reg }
+}
+
+// WithLifecycle 注入 V3 M3c T12 的退役生命周期账（读面 + 唯一写面）。
+// 未装配时两条端点 503 lifecycle_unavailable（不伪装成「没有迁移行」）。
+func WithLifecycle(l *lifecycle.Service) Option {
+	return func(a *API) { a.lifecycle = l }
 }
 
 // WithRateLimit 覆盖默认限流（每秒 perSecond 个令牌、突发 burst）。
@@ -141,6 +153,17 @@ func (a *API) register() {
 	a.mux.HandleFunc("POST /api/strategies/{id}/definitions", a.requireAuth(a.registerDefinition))
 	a.mux.HandleFunc("POST /api/strategy-definitions/{id}/freeze", a.requireAuth(a.freezeChampion))
 	a.mux.HandleFunc("POST /api/strategy-definitions/{id}/unfreeze", a.requireAuth(a.unfreezeChampion))
+
+	// V3 M3c T12：退役生命周期账。写面只认 service（与既有写端点同口径）；
+	// 读面与其余读端点一样公开（端口隔离）。**没有任何后台自动迁移**——这条写
+	// 路由是 `lifecycle.Service.Append` 的唯一调用点（守卫测试钉住）。
+	//
+	// 前缀用 `strategy-lifecycle`（与 `strategy-definitions` 同族）而不是
+	// `strategy-definitions/lifecycle/...`：后者与既有 `{id}/frozen-state` 在
+	// Go 1.22 mux 里对 `/api/strategy-definitions/lifecycle/frozen-state` 判不出
+	// 谁更具体，注册期即 panic。
+	a.mux.HandleFunc("POST /api/strategy-lifecycle/{definition_hash}/transitions", a.requireAuth(a.appendLifecycleTransition))
+	a.mux.HandleFunc("GET /api/strategy-lifecycle/{definition_hash}", a.openRoute(a.lifecycleSnapshot))
 
 	// 其余读端点保持公开：靠端口隔离，不在策略表里。
 	a.mux.HandleFunc("GET /api/strategies/{id}/versions", a.openRoute(a.listVersions))
@@ -725,6 +748,59 @@ func (a *API) frozenState(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, state)
 }
 
+// ─── 退役生命周期账（V3 M3c T12）───────────────────────────────
+
+// appendLifecycleTransition 是生命周期的**唯一写入口**（设计 §8.3「没有自动边」）。
+//
+// 入参就是 `contracts/lifecycle.Transition` 的 JSON：严格解码走契约的
+// `ParseTransition`（未知字段 / 尾部多余内容 / 形状与 hash 复算不符一律拒）。
+// 路径里的 `definition_hash` 必须与 body 一致（不替调用方猜目标）；
+// 历史性校验（from == 当前态、rollback_to 出现过、冻结点真实存在）在服务层。
+func (a *API) appendLifecycleTransition(w http.ResponseWriter, r *http.Request) {
+	if a.lifecycle == nil {
+		writeError(w, errLifecycleUnavailable)
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxJSONBody+1))
+	if err != nil {
+		writeError(w, fmt.Errorf("%w: %v", asset.ErrInvalidParameter, err))
+		return
+	}
+	if len(raw) > maxJSONBody {
+		writeError(w, fmt.Errorf("%w: body exceeds %d bytes", asset.ErrInvalidParameter, maxJSONBody))
+		return
+	}
+	t, err := contractlifecycle.ParseTransition(raw)
+	if err != nil {
+		writeError(w, fmt.Errorf("%w: %v", asset.ErrInvalidParameter, err))
+		return
+	}
+	if definitionHash := strings.TrimSpace(r.PathValue("definition_hash")); t.DefinitionHash != definitionHash {
+		writeError(w, fmt.Errorf("%w: definition_hash in the body does not match the path", asset.ErrInvalidParameter))
+		return
+	}
+	if err := a.lifecycle.Append(r.Context(), t); err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, t)
+}
+
+// lifecycleSnapshot 是读面：当前态（由最新迁移行派生，不物化）+ 派生来源 +
+// 合法去向 + 全量历史 + 关联冻结点。终态后旧迁移行与旧冻结点仍然全量返回。
+func (a *API) lifecycleSnapshot(w http.ResponseWriter, r *http.Request) {
+	if a.lifecycle == nil {
+		writeError(w, errLifecycleUnavailable)
+		return
+	}
+	snapshot, err := a.lifecycle.Snapshot(r.Context(), strings.TrimSpace(r.PathValue("definition_hash")))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, snapshot)
+}
+
 // ─── 编解码与错误出口 ──────────────────────────────────────────
 
 func artifactView(a asset.Artifact) map[string]any {
@@ -810,6 +886,22 @@ func classify(err error) (int, string) {
 		return http.StatusServiceUnavailable, "audit_unavailable"
 	case errors.Is(err, errRegistryUnavailable):
 		return http.StatusServiceUnavailable, "registry_unavailable"
+	case errors.Is(err, errLifecycleUnavailable):
+		return http.StatusServiceUnavailable, "lifecycle_unavailable"
+
+	// ── 退役生命周期账（V3 M3c T12）──
+	case errors.Is(err, lifecycle.ErrDuplicateTransition):
+		return http.StatusConflict, "lifecycle_transition_duplicate"
+	case errors.Is(err, lifecycle.ErrStateMismatch):
+		return http.StatusConflict, "lifecycle_state_mismatch"
+	case errors.Is(err, lifecycle.ErrTerminalState):
+		return http.StatusConflict, "lifecycle_terminal_state"
+	case errors.Is(err, lifecycle.ErrRollbackUnknown):
+		return http.StatusConflict, "lifecycle_rollback_unknown"
+	case errors.Is(err, lifecycle.ErrFreezeNotUsable):
+		return http.StatusConflict, "lifecycle_freeze_mismatch"
+	case errors.Is(err, lifecycle.ErrTransitionInvalid), errors.Is(err, lifecycle.ErrInvalidDefinitionHash):
+		return http.StatusBadRequest, codeInvalidRequest
 
 	// ── 定义聚合与冠军冻结（V3 M2 T4）──
 	case errors.Is(err, registry.ErrAggregateNotFound):
