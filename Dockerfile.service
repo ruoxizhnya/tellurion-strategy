@@ -1,0 +1,54 @@
+# syntax=docker/dockerfile:1
+# tellurion-strategy · 可编译的服务镜像（CORE-AI-GEN-WASM-CARRIER C6，2026-12-10）
+#
+# 与 `Dockerfile`（lean）的区别只有一个：最终阶段换成 tinygo 官方镜像，并把
+# `cmd/compiler` 一起打进来。原因：`compilerclient` 是 exec 子进程模型，编译器与
+# toolchain 必须和 assetservice 同容器；而 tinygo 的 Linux 二进制是 glibc 版，
+# 塞不进 alpine。镜像约 +1.5 GB，只给需要 build 端点的部署用。
+FROM golang:1.26.11-alpine AS builder
+
+WORKDIR /src
+RUN apk add --no-cache git
+
+COPY go.mod go.sum* ./
+RUN go mod download
+
+COPY . .
+
+ENV CGO_ENABLED=0 GOOS=linux
+RUN go build -trimpath -ldflags "-s -w" -o /out/assetservice ./cmd/assetservice && \
+    go build -trimpath -ldflags "-s -w" -o /out/compiler ./cmd/compiler
+
+FROM tinygo/tinygo:0.34.0
+
+WORKDIR /app
+# tinygo 官方镜像默认 USER tinygo（uid 1000），apt 需要 root：显式上切，末尾再切回。
+USER root
+# curl 只服务 HEALTHCHECK（compose 的健康检查也复用 curl）；tzdata 与其余镜像同口径。
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates tzdata && \
+    rm -rf /var/lib/apt/lists/* && \
+    cp /usr/share/zoneinfo/Asia/Shanghai /etc/localtime && \
+    echo "Asia/Shanghai" > /etc/timezone
+
+COPY --from=builder /out/assetservice /app/assetservice
+COPY --from=builder /out/compiler /app/compiler
+
+# toolchains.lock 在构建期生成：`-toolchain-lock` 校验的是**镜像里这颗** tinygo 的
+# sha256（cmd/compiler 启动即 VerifyBinary），写进仓库只会与镜像漂移。
+RUN set -eu; \
+    sum="$(sha256sum /usr/local/tinygo/bin/tinygo | awk '{print $1}')"; \
+    printf '{"toolchains":[{"name":"tinygo","version":"0.34.0","sha256":"%s"}]}\n' "$sum" > /app/toolchains.lock; \
+    mkdir -p /data/artifacts && chown 65534:65534 /data/artifacts
+
+# none-`nobody` 的默认 HOME 不可写：TinyGo 的 GOCACHE 落在 $HOME/.cache，
+# assetservice 用 -compiler-env 只透传白名单（见 deploy/compose/strategy-compiler.override.yml）。
+ENV HOME=/tmp \
+    TMPDIR=/tmp \
+    XDG_CACHE_HOME=/tmp/.cache
+
+EXPOSE 8090
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8090/readyz || exit 1
+
+USER nobody
+ENTRYPOINT ["/app/assetservice"]

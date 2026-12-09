@@ -118,6 +118,39 @@ Stop-Process -Id $p.Id
 `[未执行]` 需要可执行的工具链；本机无 TinyGo，跑起来只会得到
 `read toolchain lock: ... The system cannot find the file specified`（见 §5 恢复腿）。
 
+### 1.5 容器内编译（`Dockerfile.service`，C6）
+
+`compilerclient` 是 exec 子进程模型：编译器与 toolchain 必须和 assetservice **同容器**。
+`Dockerfile`（lean，alpine）没有 tinygo，所以另有一份 `Dockerfile.service`：最终阶段用
+`tinygo/tinygo:0.34.0` 做基底，同时装 assetservice、compiler，并在**构建期**按镜像里那颗
+tinygo 生成 `/app/toolchains.lock`（写进仓库只会与镜像漂移）。
+
+```bash
+docker build -f Dockerfile.service -t tellurion-strategy:compiler .
+# 或由上层仓的 compose override 构建（见 tellurion:deploy/compose/strategy-compiler.override.yml）
+```
+
+```bash
+/app/assetservice \
+  -addr 0.0.0.0:8090 -cache-dir /data/artifacts \
+  -compiler-bin /app/compiler \
+  -compiler-asset-url http://127.0.0.1:8090 \
+  -compiler-toolchain-name tinygo \
+  -compiler-toolchain-version 0.34.0 \
+  -compiler-toolchain-path /usr/local/tinygo/bin/tinygo \
+  -compiler-toolchain-lock /app/toolchains.lock \
+  -compiler-arg build -compiler-arg -no-debug \
+  -compiler-arg -target=wasm-unknown \
+  -compiler-arg -o -compiler-arg '{out}' -compiler-arg '{src}' \
+  -compiler-env HOME -compiler-env TMPDIR -compiler-env PATH
+```
+
+- **判据**：装配成功后 `POST /api/strategies/{id}/build` 返回 **202**（不再是 503 `compile_unavailable`），
+  作业终态 `succeeded` 且 `artifact_hash` 非空。
+- `-compiler-env` 只透传**白名单里的名字**，值从 assetservice 进程环境取（`internal/compile#filteredEnv`）；
+  容器以 `nobody` 运行，镜像已设 `HOME=/tmp`、`TMPDIR=/tmp`，否则 TinyGo 的 GOCACHE 无处可写。
+- `toolchain` 字段的合法值等于 `name + " " + version`（`tinygo 0.34.0`），不是 `tinygo`。
+
 ## 2. 看编译 job 状态
 
 ### 2.1 HTTP（对外面）

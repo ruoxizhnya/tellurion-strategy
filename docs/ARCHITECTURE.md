@@ -43,6 +43,9 @@ cmd/
                      DSN 为空才用 Memory（日志标注非持久化）。`-compiler-bin` 非空时装配
                      internal/compilerclient（外部编译进程）；为空则 Compiler=nil，build 端点 503。
                      JWT_SECRET 决定鉴权闸；无 secret 只允许回环 / 显式 loopback-published（启动闸拒绝其余）
+                     部署镜像两份：`Dockerfile`（lean，只装 assetservice ⇒ build 端点 503 fail-closed）与
+                     `Dockerfile.service`（tinygo/tinygo:0.34.0 基底 + compiler + 构建期 toolchains.lock
+                     ⇒ build 端点真编译；C6，2026-12-10）
   compiler/          进程入口：读一批 job JSON → internal/compilerjob.Queue → internal/compile.Runner
                      → 内部端点登记 artifact / 回写 running 与终态 → stdout / -report 输出逐作业终态与失败原因
 internal/
